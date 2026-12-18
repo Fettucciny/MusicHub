@@ -55,6 +55,7 @@ struct ForYouView: View {
                 .padding(.vertical)
                 .animation(.smooth(duration: 0.45), value: sections.map(\.id))
             }
+            .themed()
             .navigationTitle("For You")
             .refreshable { await load(refresh: true) }
             .task { if sections.isEmpty { await load(refresh: false) } }

@@ -21,7 +21,7 @@ struct SettingsView: View {
                         LabeledContent("Songs", value: "\(status.tracks.values.reduce(0, +))")
                     }
                     if let error { Text(error).foregroundStyle(.red).font(.callout) }
-                }
+                }.listRowBackground(Theme.row)
                 Section {
                     ForEach(order, id: \.self) { Text(Source.name($0)) }
                         .onMove { from, to in
@@ -32,14 +32,14 @@ struct SettingsView: View {
                     Text("Where to look first")
                 } footer: {
                     Text("Drag to reorder. A song comes from the first source that has it; NetEase gives lossless with VIP, YouTube Music gives 256 kbps AAC with Premium.")
-                }
+                }.listRowBackground(Theme.row)
                 .environment(\.editMode, .constant(.active))
                 Section("Appearance") {
                     Picker("Theme", selection: $appearance) {
                         ForEach(Appearance.allCases, id: \.self) { Text($0.label).tag($0) }
                     }
                     .pickerStyle(.segmented)
-                }
+                }.listRowBackground(Theme.row)
                 Section("Accounts") {
                     NavigationLink {
                         NetEaseLoginView()
@@ -48,7 +48,7 @@ struct SettingsView: View {
                     }
                     LabeledContent("YouTube Premium", value: status?.youtube.cookies == true ? "Cookies set" : "Not set")
                     LabeledContent("YouTube token helper", value: status?.youtube.potProvider == true ? "On" : "Off")
-                }
+                }.listRowBackground(Theme.row)
                 Section {
                     Toggle("Download on Wi-Fi only", isOn: $downloads.wifiOnly)
                     LabeledContent("On this iPhone", value: ByteCountFormatter.string(fromByteCount: downloads.usedBytes, countStyle: .file))
@@ -56,8 +56,9 @@ struct SettingsView: View {
                     Button("Remove downloads from this iPhone", role: .destructive) { confirmClear = true }
                 } header: { Text("This iPhone") } footer: {
                     Text("Every song in your library is kept on this iPhone so it plays offline. The lossless originals stay on your server.")
-                }
+                }.listRowBackground(Theme.row)
             }
+            .themed()
             .navigationTitle("Settings")
             .task { await load() }
             .refreshable { await load() }
@@ -114,7 +115,7 @@ struct ServerSettingsView: View {
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
             } footer: {
                 Text("The address of your MusicHub server and the MUSICHUB_TOKEN from its settings file.")
-            }
+            }.listRowBackground(Theme.row)
             Button {
                 Task { await check() }
             } label: {
@@ -123,6 +124,7 @@ struct ServerSettingsView: View {
             .disabled(checking || token.isEmpty)
             if let message { Text(message).foregroundStyle(.secondary) }
         }
+        .themed()
         .navigationTitle("Server")
     }
 
@@ -165,6 +167,7 @@ struct NetEaseLoginView: View {
             Button("New code") { Task { await start() } }
         }
         .padding()
+        .themed()
         .navigationTitle("NetEase")
         .task { await start() }
     }

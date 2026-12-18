@@ -16,7 +16,7 @@ struct ActivityView: View {
                         ForEach(library.needsAttention) { t in
                             Button { reviewing = t } label: { attentionRow(t) }.buttonStyle(.plain)
                         }
-                    }
+                    }.listRowBackground(Theme.row)
                 }
                 if !library.inProgress.isEmpty {
                     Section("On the server") {
@@ -31,7 +31,7 @@ struct ActivityView: View {
                                 ProgressView().controlSize(.small)
                             }
                         }
-                    }
+                    }.listRowBackground(Theme.row)
                 }
                 if !downloads.active.isEmpty {
                     Section("Downloading to this iPhone") {
@@ -42,7 +42,7 @@ struct ActivityView: View {
                                 ProgressView(value: p).frame(width: 80)
                             }
                         }
-                    }
+                    }.listRowBackground(Theme.row)
                 }
                 Section("Recent shares") {
                     ForEach(jobs) { job in
@@ -54,8 +54,9 @@ struct ActivityView: View {
                             if let m = job.message { Text(m).font(.caption).foregroundStyle(.secondary) }
                         }
                     }
-                }
+                }.listRowBackground(Theme.row)
             }
+            .themed()
             .navigationTitle("Activity")
             .refreshable { await load() }
             .task { await load() }
@@ -125,7 +126,7 @@ struct ReviewView: View {
                     }
                     Button("Try again") { act { try await library.retry(track) } }
                     Button("Remove", role: .destructive) { act { try await library.delete(track) } }
-                }
+                }.listRowBackground(Theme.row)
                 if track.originSource != nil || track.isPlayable {
                     Section {
                         if let origin = track.originSource {
@@ -142,7 +143,7 @@ struct ReviewView: View {
                         Text("Compare")
                     } footer: {
                         Text("30-second clips from the same point in the song (Apple's preview is its own part).")
-                    }
+                    }.listRowBackground(Theme.row)
                 }
                 ForEach(Source.all, id: \.self) { source in
                     if let list = candidates[source], !list.isEmpty {
@@ -165,7 +166,7 @@ struct ReviewView: View {
                                     }
                                 }
                             }
-                        }
+                        }.listRowBackground(Theme.row)
                     }
                 }
                 if loading { ProgressView() }
@@ -179,6 +180,7 @@ struct ReviewView: View {
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: "Search NetEase and YouTube")
             .onSubmit(of: .search) { search() }
+            .themed()
             .navigationTitle("Check Song")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }

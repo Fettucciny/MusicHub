@@ -24,6 +24,7 @@ struct LibraryView: View {
                 }
             }
             .listStyle(.plain)
+            .themed()
             .navigationTitle("Library")
             .searchable(text: $filter, prompt: "Songs, artists, albums")
             .refreshable { await library.sync() }
@@ -192,9 +193,10 @@ struct EditTrackView: View {
                 Section("File") {
                     Text(track.qualityLabel).foregroundStyle(.secondary)
                     if let url = track.originUrl { Text(url).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
-                }
+                }.listRowBackground(Theme.row)
                 if let error { Text(error).foregroundStyle(.red) }
             }
+            .themed()
             .navigationTitle("Edit Details")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -230,6 +232,7 @@ struct AlbumView: View {
             ForEach(album.tracks) { SongRow(track: $0, context: album.tracks) }
         }
         .listStyle(.plain)
+        .themed()
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -264,6 +267,7 @@ struct PlaylistView: View {
                 }
             }
             .listStyle(.plain)
+            .themed()
             .navigationTitle(playlist.name)
             .toolbar {
                 EditButton()

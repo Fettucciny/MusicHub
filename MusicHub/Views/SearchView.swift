@@ -36,6 +36,7 @@ struct SearchView: View {
             }
             .animation(.snappy, value: resultKey)
             .animation(.snappy, value: filter)
+            .themed()
             .navigationTitle("Search")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: "Songs, artists, or a link")
@@ -98,7 +99,7 @@ struct SearchView: View {
                 }
             } header: {
                 Label("In your library", systemImage: "music.note.house")
-            }
+            }.listRowBackground(Theme.row)
         }
     }
 
@@ -114,10 +115,10 @@ struct SearchView: View {
                 .pickerStyle(.segmented)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
-            }
+            }.listRowBackground(Theme.row)
         }
         if searching && results.isEmpty {
-            Section { ForEach(0..<5, id: \.self) { _ in placeholderRow } }
+            Section { ForEach(0..<5, id: \.self) { _ in placeholderRow } }.listRowBackground(Theme.row)
         }
         ForEach(Source.searchable.filter { filter == "all" || filter == "library" || filter == $0 }, id: \.self) { source in
             if let list = results[source], !list.isEmpty {
@@ -137,7 +138,7 @@ struct SearchView: View {
                             Text("found on the others when added").font(.caption2).textCase(nil)
                         }
                     }
-                }
+                }.listRowBackground(Theme.row)
             }
         }
         if !searching && !searchedFor.isEmpty && results.values.allSatisfy(\.isEmpty) && librarySongs.isEmpty {
