@@ -83,6 +83,11 @@ class YouTube:
             t = {**t, **t["counterpart"]}
         return self._cand(t, source)
 
+    def radio(self, video_id: str, limit: int = 15) -> list[dict]:
+        """Songs YouTube Music plays after this one (its "radio"): music like it."""
+        tracks = self.yt.get_watch_playlist(videoId=video_id, radio=True, limit=limit + 1).get("tracks") or []
+        return [self._cand(t, "ytmusic") for t in tracks if t.get("videoId") and t.get("videoId") != video_id][:limit]
+
     def lyrics(self, video_id: str) -> str | None:
         """YouTube Music's lyrics for the song (plain text: synced ones need a signed-in session)."""
         browse = self.yt.get_watch_playlist(videoId=video_id, limit=1).get("lyrics")

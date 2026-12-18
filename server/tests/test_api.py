@@ -232,3 +232,20 @@ def test_found_under_another_name(client):
     assert (t["status"], t["source"], t["title"], t["artist"]) == ("ready", "netease", "晴天", "周杰伦")
     found = client.get(f"/v1/tracks/{tid}/candidates", headers=H).json()
     assert found["netease"] and found["netease"][0]["title"] == "晴天"
+
+
+def test_search_add_and_discover(client):
+    found = client.get("/v1/search", headers=H, params={"q": "晴天"}).json()
+    assert found["netease"][0]["title"] == "晴天" and found["netease"][0]["library_id"] is None
+    t = client.post("/v1/add", headers=H, json={"source": "netease", "source_id": "1"}).json()
+    wait(client, lambda l: any(x["status"] == "ready" for x in l["tracks"]))
+    found = client.get("/v1/search", headers=H, params={"q": "晴天"}).json()
+    assert found["netease"][0]["library_id"] == t["id"]
+    hub = client.hub
+    hub.netease.daily = lambda: [hub.netease.details("1"), hub.netease.details("2")]
+    hub.netease.artist_top = lambda sid: ("周杰伦", [hub.netease.details("2")])
+    hub.netease.chart = lambda: [hub.netease.details("2")]
+    hub.youtube.radio = lambda vid: []
+    sections = client.get("/v1/discover", headers=H).json()
+    daily = next(s for s in sections if s["id"] == "daily")
+    assert [s["title"] for s in daily["songs"]] == ["VIP Song"]       # 晴天 is in the library already

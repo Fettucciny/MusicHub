@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from . import config
 from .db import Database, track_json
+from .discover import Discover
 from .hub import Hub
 from .sources import Unavailable
 
@@ -56,6 +57,7 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
     hub = hub or Hub(cfg, db)
     app = FastAPI(title="MusicHub", version=cfg.version, docs_url=None, redoc_url=None)
     app.state.hub = hub
+    discover_ = Discover(hub)
 
     def auth(request: Request) -> None:
         given = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
@@ -84,19 +86,11 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
 
     @app.post("/v1/add", dependencies=[v1])
     def add(body: AddIn):
-        """Add a search result (from /v1/search), pinned to that source."""
+        """Add a search or For You result (NetEase and YouTube as they are; Apple found elsewhere)."""
         try:
-            cand = (hub.netease.details(body.source_id) if body.source == "netease"
-                    else hub.youtube.details(body.source_id, body.source))
+            tid = hub.add(body.source, body.source_id, body.playlist_id)
         except Unavailable as e:
             raise HTTPException(404, str(e))
-        cand["pin"] = True
-        existing = db.find_existing(cand)
-        tid = existing["id"] if existing else db.add_track(cand, None)
-        if body.playlist_id and db.playlist(body.playlist_id):
-            db.append_to_playlist(body.playlist_id, tid)
-        if not existing:
-            hub.queue_track(tid)
         return track_json(db.track(tid))
 
     @app.get("/v1/jobs", dependencies=[v1])
@@ -111,8 +105,18 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
         return job_json(row)
 
     @app.get("/v1/search", dependencies=[v1])
-    def search(q: str = Query(min_length=1, max_length=200)):
-        return hub.search(q)
+    def search(q: str = Query(min_length=1, max_length=200), apple: bool = False):
+        """Each source's results; each result says if the library has it (`library_id`)."""
+        found = hub.search(q, apple=apple)
+        for songs in found.values():
+            for s in songs:
+                s["library_id"] = hub.in_library(s)
+        return found
+
+    @app.get("/v1/discover", dependencies=[v1])
+    def discover(refresh: bool = False):
+        """For You: sections of songs to discover (see discover.py)."""
+        return discover_.sections(refresh)
 
     # ---- library ------------------------------------------------------------------------
     @app.get("/v1/library", dependencies=[v1])

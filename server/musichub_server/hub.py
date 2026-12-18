@@ -369,19 +369,45 @@ class Hub:
                 if p:
                     Path(p).unlink(missing_ok=True)
 
-    def search(self, query: str, limit: int = 6) -> dict[str, list[dict]]:
+    def search(self, query: str, limit: int = 6, apple: bool = False) -> dict[str, list[dict]]:
+        """Every source at once. `apple`: Apple Music's catalog too (to find songs; their audio is
+        then fetched from the other sources, as for a shared Apple link)."""
         out: dict[str, list[dict]] = {}
 
         def one(source: str) -> None:
             try:
                 out[source] = (self.netease.search(query, limit) if source == "netease"
+                               else self.apple.search(query, limit) if source == "apple"
                                else self.youtube.search(query, source, limit))
             except Exception as e:  # noqa: BLE001
                 log.warning("search %s: %s", source, e)
                 out[source] = []
-        with ThreadPoolExecutor(max_workers=3) as ex:
-            list(ex.map(one, [s for s in self.source_order() if self.enabled(s)]))
+        sources = [s for s in self.source_order() if self.enabled(s)] + (["apple"] if apple else [])
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            list(ex.map(one, sources))
         return out
+
+    def in_library(self, song: dict) -> str | None:
+        """The library's track for a search result, if it has it already."""
+        row = self.db.find_existing(song)
+        return row["id"] if row else None
+
+    def add(self, source: str, source_id: str, playlist_id: str | None = None) -> str:
+        """Add a song found by search or For You. NetEase and YouTube results are taken as they are
+        (pinned to that source); an Apple Music result is found on the other sources, as a shared
+        Apple link is."""
+        if source == "apple":
+            cand = self.apple.details(source_id)
+        else:
+            cand = self.netease.details(source_id) if source == "netease" else self.youtube.details(source_id, source)
+            cand["pin"] = True
+        existing = self.db.find_existing(cand)
+        tid = existing["id"] if existing else self.db.add_track(cand, None)
+        if playlist_id and self.db.playlist(playlist_id):
+            self.db.append_to_playlist(playlist_id, tid)
+        if not existing:
+            self.queue_track(tid)
+        return tid
 
     def candidates(self, tid: str) -> dict[str, list[dict]]:
         """Other versions to offer in Check Song: searched under the song's name as it was shared,

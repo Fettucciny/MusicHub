@@ -92,6 +92,26 @@ class NetEase:
         name = (body.get("album") or {}).get("name") or "NetEase album"
         return name, [self._cand(s) for s in body.get("songs") or []]
 
+    # ---- discovery (For You) ----------------------------------------------------------------
+    def daily(self) -> list[dict]:
+        """Today's recommendations for the signed-in account."""
+        data = self.api("/recommend/songs").get("data") or {}
+        return [self._cand(s) for s in data.get("dailySongs") or []]
+
+    def artist_top(self, song_id: str, limit: int = 12) -> tuple[str, list[dict]]:
+        """(artist, their most played songs) for the first artist of a song."""
+        songs = self.api("/song/detail", ids=song_id).get("songs") or []
+        ar = ((songs[0].get("ar") or [{}])[0]) if songs else {}
+        if not ar.get("id"):
+            return "", []
+        top = self.api("/artist/top/song", id=ar["id"]).get("songs") or []
+        return ar.get("name", ""), [self._cand(s) for s in top[:limit]]
+
+    def chart(self, playlist_id: str = "3778678", limit: int = 20) -> list[dict]:
+        """A chart (a NetEase playlist): 3778678 is the hot songs chart, 19723756 the risers."""
+        songs = self.api("/playlist/track/all", id=playlist_id, limit=limit).get("songs") or []
+        return [self._cand(s) for s in songs]
+
     def resolve_short(self, url: str) -> str:
         """163cn.tv/xxxx -> the music.163.com address it redirects to."""
         r = self.http.get(url)

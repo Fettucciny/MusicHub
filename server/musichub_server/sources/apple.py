@@ -81,6 +81,15 @@ class Apple:
             found[tid] = song
         return found
 
+    def search(self, query: str, limit: int = 8, country: str | None = None) -> list[dict]:
+        """Songs in Apple Music's catalog (for finding; the audio comes from another source)."""
+        r = self.http.get("https://itunes.apple.com/search",
+                          params={"term": query, "entity": "song", "limit": limit, "country": country or self.country})
+        r.raise_for_status()
+        rows = [x for x in r.json().get("results") or [] if x.get("wrapperType") == "track"]
+        named = self.tracks([str(x.get("trackId")) for x in rows], country)
+        return [named.get(str(x.get("trackId"))) or _cand(x) for x in rows]
+
     def preview(self, track_id: str, country: str | None = None) -> str:
         """Apple's own 30-second preview of the song (a public AAC file)."""
         for store in self._stores(country):
