@@ -59,7 +59,7 @@ class NetEase:
     def _cand(s: dict) -> dict:
         al = s.get("al") or s.get("album") or {}
         ars = s.get("ar") or s.get("artists") or []
-        pic = al.get("picUrl") or ""
+        pic = (al.get("picUrl") or "").replace("http://", "https://", 1)   # iOS loads https only
         year = None
         if s.get("publishTime"):
             year = time.gmtime(s["publishTime"] / 1000).tm_year
