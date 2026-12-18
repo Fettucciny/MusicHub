@@ -83,6 +83,15 @@ class YouTube:
             t = {**t, **t["counterpart"]}
         return self._cand(t, source)
 
+    def lyrics(self, video_id: str) -> str | None:
+        """YouTube Music's lyrics for the song (plain text: synced ones need a signed-in session)."""
+        browse = self.yt.get_watch_playlist(videoId=video_id, limit=1).get("lyrics")
+        if not browse:
+            return None
+        body = self.yt.get_lyrics(browse) or {}
+        text = body.get("lyrics")
+        return text.strip() if isinstance(text, str) and text.strip() else None
+
     def playlist(self, playlist_id: str, source: str) -> tuple[str, list[dict]]:
         try:
             pl = self.yt.get_playlist(playlist_id, limit=None)
@@ -104,27 +113,48 @@ class YouTube:
         if self.cfg.pot_provider:
             opts["extractor_args"] = {"youtubepot-bgutilhttp": {"base_url": [self.cfg.pot_provider]}}
         url = f"https://music.youtube.com/watch?v={cand['source_id']}"
-        with _dl_lock:
-            tmp_cookies = None
-            if self.cfg.youtube_cookies.is_file():
-                # yt-dlp writes rotated cookies back on exit: give it a copy, then keep its result
-                tmp_cookies = Path(tempfile.mkstemp(suffix=".txt")[1])
-                shutil.copyfile(self.cfg.youtube_cookies, tmp_cookies)
-                opts["cookiefile"] = str(tmp_cookies)
-            try:
-                with yt_dlp.YoutubeDL(opts) as ydl:
-                    info = ydl.extract_info(url, download=True)
-            except yt_dlp.utils.DownloadError as e:
-                raise Unavailable(f"YouTube: {str(e).removeprefix('ERROR: ')[:200]}")
-            finally:
-                if tmp_cookies:
-                    try:
-                        if tmp_cookies.stat().st_size > 0:
-                            shutil.copyfile(tmp_cookies, self.cfg.youtube_cookies)
-                    finally:
-                        tmp_cookies.unlink(missing_ok=True)
+        info = self._ytdlp(url, opts, download=True)
         files = info.get("requested_downloads") or [{}]
         path = Path(files[0].get("filepath") or f"{dest}.{info.get('ext', 'm4a')}")
         if not path.is_file():
             raise Unavailable("YouTube: the download produced no file")
         return Downloaded(path, path.suffix.lstrip("."))
+
+    def stream(self, video_id: str) -> tuple[str, dict]:
+        """A direct audio URL for the video and the headers to fetch it with (valid for hours, from
+        this server's address only)."""
+        opts: dict = {"format": "141/bestaudio[ext=m4a]/bestaudio", "quiet": True, "no_warnings": True,
+                      "noplaylist": True, "socket_timeout": 30}
+        if self.cfg.pot_provider:
+            opts["extractor_args"] = {"youtubepot-bgutilhttp": {"base_url": [self.cfg.pot_provider]}}
+        info = self._ytdlp(f"https://music.youtube.com/watch?v={video_id}", opts, download=False, shared=False)
+        if not info.get("url"):
+            raise Unavailable("YouTube: no audio stream")
+        return info["url"], dict(info.get("http_headers") or {})
+
+    def _ytdlp(self, url: str, opts: dict, download: bool, shared: bool = True) -> dict:
+        """Run yt-dlp with a copy of the cookies. `shared`: one at a time, and keep the cookies it
+        rotated; a quick lookup for a preview (shared=False) neither waits for downloads nor writes."""
+        import contextlib
+
+        import yt_dlp
+
+        with _dl_lock if shared else contextlib.nullcontext():
+            tmp_cookies = None
+            if self.cfg.youtube_cookies.is_file():
+                # yt-dlp writes rotated cookies back on exit: give it a copy, then keep its result
+                tmp_cookies = Path(tempfile.mkstemp(suffix=".txt")[1])
+                shutil.copyfile(self.cfg.youtube_cookies, tmp_cookies)
+                opts = {**opts, "cookiefile": str(tmp_cookies)}
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    return ydl.extract_info(url, download=download)
+            except yt_dlp.utils.DownloadError as e:
+                raise Unavailable(f"YouTube: {str(e).removeprefix('ERROR: ')[:200]}")
+            finally:
+                if tmp_cookies:
+                    try:
+                        if shared and tmp_cookies.stat().st_size > 0:
+                            shutil.copyfile(tmp_cookies, self.cfg.youtube_cookies)
+                    finally:
+                        tmp_cookies.unlink(missing_ok=True)

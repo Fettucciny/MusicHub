@@ -126,6 +126,13 @@ class NetEase:
             raise Unavailable("NetEase: the file was too small (blocked or a preview)")
         return Downloaded(path, ext)
 
+    def stream(self, song_id: str) -> str:
+        """A direct URL to listen to (standard quality: it's for a preview)."""
+        data = (self.api("/song/url/v1", id=song_id, level="standard").get("data") or [{}])[0]
+        if not data.get("url"):
+            raise Unavailable("NetEase: not playable with this account")
+        return data["url"]
+
     # ---- account --------------------------------------------------------------------------
     def qr_start(self) -> dict:
         key = self.api("/login/qr/key")["data"]["unikey"]

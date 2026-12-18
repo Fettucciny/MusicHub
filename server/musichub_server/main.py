@@ -172,6 +172,38 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
         row = track_or_404(tid)
         return hub.search(f"{row['title']} {row['artist'].split(' / ')[0]}".strip())
 
+    def clip_response(make) -> FileResponse:
+        try:
+            path = make()
+        except Unavailable as e:
+            raise HTTPException(404, str(e))
+        except RuntimeError as e:
+            raise HTTPException(502, str(e))
+        return FileResponse(path, media_type="audio/mp4")
+
+    @app.post("/v1/tracks/{tid}/lyrics/search", dependencies=[v1])
+    def search_lyrics(tid: str):
+        """Look for lyrics again (synced ones replace plain ones); returns what the song has now."""
+        track_or_404(tid)
+        return PlainTextResponse(hub.find_lyrics(tid) or "", media_type="text/plain; charset=utf-8")
+
+    @app.get("/v1/tracks/{tid}/clip", dependencies=[v1])
+    def track_clip(tid: str, start: float | None = None):
+        """30 s of the downloaded file (from `start`, default about 45 s in)."""
+        track_or_404(tid)
+        return clip_response(lambda: hub.track_clip(tid, start))
+
+    @app.get("/v1/tracks/{tid}/clip/original", dependencies=[v1])
+    def original_clip(tid: str, start: float | None = None):
+        """30 s of the song as it was shared, from its own source (Apple: its preview)."""
+        track_or_404(tid)
+        return clip_response(lambda: hub.original_clip(tid, start))
+
+    @app.get("/v1/clip/{source}/{source_id}", dependencies=[v1])
+    def source_clip(source: str, source_id: str, start: float = 45.0):
+        """30 s of a search result (from /v1/tracks/{id}/candidates)."""
+        return clip_response(lambda: hub.clip_of(source, source_id, start))
+
     @app.delete("/v1/tracks/{tid}", dependencies=[v1])
     def delete_track(tid: str, delete_files: bool = True):
         track_or_404(tid)

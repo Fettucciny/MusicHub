@@ -13,6 +13,7 @@ from . import files, links, lyrics, match
 from .config import SOURCES, Config
 from .db import Database
 from .sources import Unavailable
+from . import clips
 from .sources.apple import Apple, country_of
 from .sources.netease import NetEase
 from .sources.youtube import YouTube
@@ -142,6 +143,37 @@ class Hub:
     def _client(self, source: str):
         return self.netease if source == "netease" else self.youtube
 
+    # ---- clips: 30 s to compare versions by ear -------------------------------------------
+    def clip_of(self, source: str, source_id: str, start: float, country: str | None = None) -> Path:
+        """A clip from a source's own stream (a search result, or the song as it was shared)."""
+        headers = None
+        if source == "netease":
+            url = self.netease.stream(source_id)
+        elif source in ("youtube", "ytmusic"):
+            url, headers = self.youtube.stream(source_id)
+        elif source == "apple":
+            url, start = self.apple.preview(source_id, country), 0.0     # Apple's preview is a clip already
+        else:
+            raise Unavailable("nothing to play for this source")
+        return clips.make(self.tmp_dir / "clips", f"{source}:{source_id}", url, start, headers)
+
+    def track_clip(self, tid: str, start: float | None) -> Path:
+        """A clip of the downloaded file (what the library has now)."""
+        row = self.db.track(tid)
+        if not row or not row["original_path"] or not Path(row["original_path"]).is_file():
+            raise Unavailable("this song has no file yet")
+        start = clips.start_for(row["duration"]) if start is None else start
+        return clips.make(self.tmp_dir / "clips", f"file:{tid}:{row['updated_at']}", row["original_path"], start)
+
+    def original_clip(self, tid: str, start: float | None) -> Path:
+        """A clip of the song as it was shared (its own source), to compare with the download."""
+        row = self.db.track(tid)
+        want = json.loads(row["wanted"] or "{}") if row else {}
+        if not want.get("source_id") or want.get("source") not in ("netease", "youtube", "ytmusic", "apple"):
+            raise Unavailable("this song wasn't shared from a source that can be played")
+        start = clips.start_for(row["duration"] or want.get("duration")) if start is None else start
+        return self.clip_of(want["source"], want["source_id"], start, country_of(row["origin_url"]))
+
     def order_for(self, want: dict) -> list[str]:
         """Where to look, in order. A song shared from a source the server can download from is
         taken from there first: the user picked that version (a remix, a live take, a re-upload),
@@ -226,7 +258,8 @@ class Hub:
         meta["duration"] = info["duration"] or meta.get("duration")
         cover = files.fetch(cand.get("artwork_url")) or files.fetch(want.get("artwork_url"))
         netease_id = cand["source_id"] if cand["source"] == "netease" else self._netease_twin(meta)
-        text = lyrics.find(meta, netease_id, self.netease)
+        text = lyrics.find(meta, netease_id, self.netease, self.youtube,
+                           cand["source_id"] if cand["source"] in ("youtube", "ytmusic") else None)
         try:
             files.tag(got.path, meta, cover, text)
         except Exception:  # noqa: BLE001 (tags are nice to have)
@@ -268,6 +301,25 @@ class Hub:
         except Unavailable:
             return None
         return cand["source_id"] if cand and sc >= match.AUTO_ACCEPT else None
+
+    def find_lyrics(self, tid: str) -> str | None:
+        """Look for (better) lyrics again; keep and return them. Synced ones replace plain ones."""
+        row = self.db.track(tid)
+        if not row:
+            return None
+        meta = dict(row)
+        netease_id = row["source_id"] if row["source"] == "netease" else self._netease_twin(meta)
+        video = row["source_id"] if row["source"] in ("youtube", "ytmusic") else None
+        text = lyrics.find(meta, netease_id, self.netease, self.youtube, video)
+        old = row["lyrics"]
+        if text and (not old or (lyrics.is_synced(text) and not lyrics.is_synced(old))):
+            self.db.update_track(tid, lyrics=text)
+            try:
+                self.retag(tid)
+            except Exception:  # noqa: BLE001
+                log.exception("retag after lyrics %s", tid)
+            return text
+        return old
 
     # ---- edits ------------------------------------------------------------------------------
     def replace(self, tid: str, source: str, source_id: str) -> None:

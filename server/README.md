@@ -32,6 +32,10 @@ FastAPI + SQLite, one container. Every `/v1` route needs `Authorization: Bearer 
 | `GET /v1/library?since=rev` | `{rev, tracks, deleted_tracks, playlists, deleted_playlists}` changed after `rev` |
 | `GET /v1/tracks/{id}/audio` | the phone copy (supports Range) |
 | `GET /v1/tracks/{id}/lyrics` | LRC text |
+| `POST /v1/tracks/{id}/lyrics/search` | look for lyrics again (timed ones replace plain ones); returns the text |
+| `GET /v1/tracks/{id}/clip?start=` | 30 s AAC clip of the downloaded file (default about 45 s in) |
+| `GET /v1/tracks/{id}/clip/original?start=` | 30 s of the song as it was shared, from its own source (Apple: its preview); the track's `origin_source` says if there is one |
+| `GET /v1/clip/{source}/{source_id}?start=` | 30 s of a search result (netease, ytmusic, youtube, apple) |
 | `GET /v1/artwork/{name}` | cover (names are content hashes: cache forever) |
 | `PATCH /v1/tracks/{id}` | `{title?, artist?, album?, accept?}` (retags the file) |
 | `POST /v1/tracks/{id}/retry` | try the sources again |

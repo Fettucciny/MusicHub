@@ -208,4 +208,11 @@ class Database:
 def track_json(row: sqlite3.Row) -> dict:
     out = {k: row[k] for k in TRACK_FIELDS}
     out["has_lyrics"] = bool(row["lyrics"])
+    try:
+        want = json.loads(row["wanted"] or "{}")
+    except (ValueError, IndexError):
+        want = {}
+    # the source the song was shared from, when it can be played as a clip (the app's Check Song)
+    out["origin_source"] = want.get("source") if want.get("source_id") and want.get("source") in (
+        "netease", "youtube", "ytmusic", "apple") else None
     return out

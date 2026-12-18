@@ -97,11 +97,15 @@ struct ActivityView: View {
 /// A song that failed or might be the wrong version: keep it, retry, or pick another version.
 struct ReviewView: View {
     @Environment(Library.self) private var library
+    @Environment(Player.self) private var player
     @Environment(\.dismiss) private var dismiss
     let track: Track
     @State private var candidates: [String: [Candidate]] = [:]
     @State private var loading = true
     @State private var error: String?
+    @State private var clip = ClipPlayer()
+
+    private var clipStart: Double { ClipPlayer.start(for: track.duration) }
 
     var body: some View {
         NavigationStack {
@@ -120,15 +124,42 @@ struct ReviewView: View {
                     Button("Try again") { act { try await library.retry(track) } }
                     Button("Remove", role: .destructive) { act { try await library.delete(track) } }
                 }
+                if track.originSource != nil || track.isPlayable {
+                    Section {
+                        if let origin = track.originSource {
+                            clipRow("As you shared it", detail: Source.name(origin) + (origin == "apple" ? " · Apple's preview" : ""),
+                                    key: "original", path: "v1/tracks/\(track.id)/clip/original",
+                                    start: origin == "apple" ? nil : clipStart)
+                        }
+                        if track.isPlayable {
+                            clipRow("Downloaded", detail: track.qualityLabel, key: "download",
+                                    path: "v1/tracks/\(track.id)/clip", start: clipStart)
+                        }
+                        if let e = clip.error { Text(e).font(.caption).foregroundStyle(.red) }
+                    } header: {
+                        Text("Compare")
+                    } footer: {
+                        Text("30-second clips from the same point in the song (Apple's preview is its own part).")
+                    }
+                }
                 ForEach(Source.all, id: \.self) { source in
                     if let list = candidates[source], !list.isEmpty {
                         Section("Use a version from \(Source.name(source))") {
                             ForEach(list) { c in
-                                Button { act { try await library.replace(track, with: c) } } label: {
-                                    VStack(alignment: .leading) {
-                                        Text(c.title).lineLimit(1)
-                                        Text("\(c.artist)\(c.duration.map { " · " + String(format: "%d:%02d", Int($0) / 60, Int($0) % 60) } ?? "")")
-                                            .font(.caption).foregroundStyle(.secondary)
+                                HStack {
+                                    Button { act { try await library.replace(track, with: c) } } label: {
+                                        VStack(alignment: .leading) {
+                                            Text(c.title).lineLimit(1)
+                                            Text("\(c.artist)\(c.duration.map { " · " + String(format: "%d:%02d", Int($0) / 60, Int($0) % 60) } ?? "")")
+                                                .font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .tint(.primary)
+                                    if let sid = c.sourceId {
+                                        clipButton(key: c.id, path: "v1/clip/\(c.source)/\(sid)", start: clipStart)
                                     }
                                 }
                             }
@@ -147,10 +178,41 @@ struct ReviewView: View {
                     candidates = (try? await api.get("v1/tracks/\(track.id)/candidates")) ?? [:]
                 }
             }
+            .onDisappear { clip.stop() }
         }
     }
 
+    private func clipRow(_ title: String, detail: String, key: String, path: String, start: Double?) -> some View {
+        HStack {
+            VStack(alignment: .leading) {
+                Text(title)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            clipButton(key: key, path: path, start: start)
+        }
+    }
+
+    private func clipButton(key: String, path: String, start: Double?) -> some View {
+        Button {
+            clip.toggle(key, path: path, start: start, pausing: player)
+        } label: {
+            Group {
+                if clip.loading == key {
+                    ProgressView()
+                } else {
+                    Image(systemName: clip.playing == key ? "stop.circle.fill" : "play.circle")
+                        .font(.title2)
+                }
+            }
+            .frame(width: 32, height: 32)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(clip.playing == key ? "Stop clip" : "Play clip")
+    }
+
     private func act(_ work: @escaping () async throws -> Void) {
+        clip.stop()
         Task {
             do { try await work(); dismiss() } catch { self.error = error.localizedDescription }
         }

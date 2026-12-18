@@ -25,6 +25,8 @@ struct Track: Codable, Identifiable, Hashable, Sendable {
     var addedAt: Double
     var updatedAt: Double
     var hasLyrics: Bool?
+    /// The source the song was shared from, when the server can play a clip of it (Check Song).
+    var originSource: String?
 
     var isPlayable: Bool { status == "ready" || status == "review" }
     var isWorking: Bool { ["queued", "matching", "downloading"].contains(status) }

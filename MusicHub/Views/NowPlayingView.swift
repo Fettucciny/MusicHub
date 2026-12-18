@@ -5,6 +5,11 @@ struct NowPlayingView: View {
     @State private var showLyrics = false
     @State private var showQueue = false
     @State private var lines: [LyricLine] = []
+    @State private var lyricsState = LyricsState.loading
+    @State private var followPausedUntil = Date.distantPast   // the user is scrolling the lyrics
+    @State private var tapped = 0                              // haptic on a seek by line
+
+    enum LyricsState { case loading, loaded, none, searching }
     @State private var scrubbing: Double?
 
     var body: some View {
@@ -33,7 +38,6 @@ struct NowPlayingView: View {
                     Button { showLyrics.toggle(); showQueue = false } label: {
                         Image(systemName: "quote.bubble").symbolVariant(showLyrics ? .fill : .none)
                     }
-                    .disabled(track.hasLyrics == false)
                     Spacer()
                     Button { player.toggleShuffle() } label: {
                         Image(systemName: "shuffle").foregroundStyle(player.shuffle ? Color.accentColor : .secondary)
@@ -53,9 +57,10 @@ struct NowPlayingView: View {
                 .padding(.bottom, 12)
                 .task(id: track.id) {
                     lines = []
-                    if track.hasLyrics == true, let text = await Lyrics.load(trackId: track.id) {
-                        lines = Lyrics.parse(text)
-                    }
+                    lyricsState = .loading
+                    followPausedUntil = .distantPast
+                    if let text = await Lyrics.load(track: track) { lines = Lyrics.parse(text) }
+                    lyricsState = lines.isEmpty ? .none : .loaded
                 }
             } else {
                 ContentUnavailableView("Nothing playing", systemImage: "music.note")
@@ -96,24 +101,76 @@ struct NowPlayingView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 let now = Lyrics.current(in: lines, at: player.elapsed)
+                let timed = Lyrics.isTimed(lines)
                 VStack(alignment: .leading, spacing: 14) {
+                    if !timed && !lines.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("These lyrics have no timing: they can't follow the song or seek.", systemImage: "clock.badge.xmark")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Button("Look for timed lyrics") { searchLyrics() }.font(.caption)
+                        }
+                    }
                     ForEach(lines) { line in
                         Text(line.text.isEmpty ? "♪" : line.text)
                             .font(.title3.weight(.semibold))
                             .foregroundStyle(line.id == now ? .primary : .secondary)
-                            .opacity(line.time == nil || line.id == now ? 1 : 0.6)
+                            .opacity(!timed || line.id == now ? 1 : 0.55)
+                            .scaleEffect(line.id == now ? 1.03 : 1, anchor: .leading)
+                            .animation(.easeOut(duration: 0.25), value: now)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                             .id(line.id)
-                            .onTapGesture { if let t = line.time { player.seek(to: t) } }
+                            .onTapGesture {
+                                // seek by lyric: play from this line
+                                guard let t = line.time else { return }
+                                player.seek(to: t)
+                                if !player.isPlaying { player.resume() }
+                                followPausedUntil = .distantPast
+                                tapped += 1
+                                withAnimation(.easeInOut) { proxy.scrollTo(line.id, anchor: .center) }
+                            }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 120)
                 .onChange(of: now) { _, value in
-                    if let value { withAnimation(.easeInOut) { proxy.scrollTo(value, anchor: .center) } }
+                    guard let value, Date() >= followPausedUntil else { return }
+                    withAnimation(.easeInOut) { proxy.scrollTo(value, anchor: .center) }
+                }
+                .onAppear {
+                    if let now { proxy.scrollTo(now, anchor: .center) }
                 }
             }
             .scrollIndicators(.hidden)
-            .overlay { if lines.isEmpty { ProgressView() } }
+            // while the user scrolls the lyrics (to find a line), stop following the song for a moment
+            .onScrollPhaseChange { _, phase in
+                if phase != .idle { followPausedUntil = Date().addingTimeInterval(4) }
+            }
+            .sensoryFeedback(.selection, trigger: tapped)
+            .overlay {
+                switch lyricsState {
+                case .loading, .searching:
+                    ProgressView()
+                case .none:
+                    VStack(spacing: 12) {
+                        ContentUnavailableView("No lyrics", systemImage: "quote.bubble")
+                        Button("Search again") { searchLyrics() }.buttonStyle(.bordered)
+                    }
+                case .loaded:
+                    EmptyView()
+                }
+            }
+        }
+    }
+
+    private func searchLyrics() {
+        guard let track = player.current else { return }
+        lyricsState = .searching
+        Task {
+            let text = try? await Lyrics.search(track: track)
+            guard player.current?.id == track.id else { return }
+            lines = text.map(Lyrics.parse) ?? []
+            lyricsState = lines.isEmpty ? .none : .loaded
         }
     }
 

@@ -64,6 +64,13 @@ class FakeNetEase:
     def account(self):
         return {"configured": True, "logged_in": True, "nickname": "me", "vip": True}
 
+    def stream(self, sid):
+        path = Path(__file__).parent / ".fake_stream.mp3"
+        if not path.is_file():
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
+                            "sine=frequency=330:duration=80", str(path)], check=True)
+        return str(path)
+
 
 class FakeYouTube:
     def search(self, query, source, limit=8):
@@ -190,3 +197,25 @@ def test_other_length_is_not_sure(tmp_path):
     assert match.same_length(want, {"duration": 195})
     assert not match.same_length(want, {"duration": 161})
     assert match.same_length({**want, "source": "youtube"}, {"duration": 161})
+
+
+def test_clips_and_lyrics_search(client):
+    client.post("/v1/share", headers=H, json={"url": "https://music.163.com/song?id=1"})
+    lib = wait(client, lambda l: any(t["status"] == "ready" for t in l["tracks"]))
+    t = lib["tracks"][0]
+    assert t["origin_source"] == "netease"
+    mine = client.get(f"/v1/tracks/{t['id']}/clip", headers=H)            # the 2 s download: all of it
+    assert mine.status_code == 200 and mine.headers["content-type"] == "audio/mp4" and len(mine.content) > 1000
+    orig = client.get(f"/v1/tracks/{t['id']}/clip/original", headers=H, params={"start": 40})
+    assert orig.status_code == 200 and len(orig.content) > 10000         # 30 s of the 80 s stream
+    assert client.get("/v1/clip/nowhere/x", headers=H).status_code == 404
+    r = client.post(f"/v1/tracks/{t['id']}/lyrics/search", headers=H)
+    assert r.status_code == 200 and "小黄花" in r.text
+
+
+def test_clean_title():
+    from musichub_server.lyrics import clean_title, is_synced
+    assert clean_title("Without You — Acoustic Version (feat. Vicky Chen)") == "Without You"
+    assert clean_title("我還年輕 我還年輕 (Livehouse)") == "我還年輕 我還年輕"
+    assert clean_title("(Intro)") == "(Intro)"
+    assert is_synced("[01:02.30]la") and not is_synced("la la")

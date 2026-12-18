@@ -19,3 +19,4 @@ server/data/
 server/music/
 __pycache__/
 .pytest_cache/
+server/tests/.fake_stream.mp3

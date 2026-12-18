@@ -40,10 +40,44 @@ enum Lyrics {
         lines.lastIndex { ($0.time ?? .infinity) <= time + 0.2 }
     }
 
-    static func load(trackId: String) async -> String? {
-        guard let api = try? API(), let req = try? api.request("v1/tracks/\(trackId)/lyrics"),
+    /// Whether lines carry times (then the view follows the song and a tap seeks).
+    static func isTimed(_ lines: [LyricLine]) -> Bool { lines.contains { $0.time != nil } }
+
+    /// The song's lyrics: from the phone if saved (they work offline), else from the server, then
+    /// saved. `nil` when the song has none.
+    static func load(track: Track) async -> String? {
+        if let saved = try? String(contentsOf: file(track), encoding: .utf8) { return saved.isEmpty ? nil : saved }
+        guard track.hasLyrics != false, let api = try? API(), let req = try? api.request("v1/tracks/\(track.id)/lyrics"),
               let data = try? await api.send(req) else { return nil }
-        let text = String(decoding: data, as: UTF8.self)
-        return text.isEmpty ? nil : text
+        return save(String(decoding: data, as: UTF8.self), for: track)
+    }
+
+    /// Ask the server to look again (it keeps timed lyrics over plain ones). `nil`: still none.
+    static func search(track: Track) async throws -> String? {
+        let api = try API()
+        var req = try api.request("v1/tracks/\(track.id)/lyrics/search", method: "POST")
+        req.timeoutInterval = 60
+        return save(String(decoding: try await api.send(req), as: UTF8.self), for: track)
+    }
+
+    private static func save(_ text: String, for track: Track) -> String? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? text.write(to: file(track), atomically: true, encoding: .utf8)
+        return text
+    }
+
+    private static var dir: URL {
+        var url = URL.applicationSupportDirectory.appending(path: "Lyrics")
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+        return url
+    }
+
+    /// One file per song version (a re-download or new lyrics on the server changes `updatedAt`).
+    private static func file(_ track: Track) -> URL {
+        dir.appending(path: "\(track.id)-\(Int(track.updatedAt)).lrc")
     }
 }

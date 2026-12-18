@@ -68,6 +68,18 @@ class Apple:
             found[tid] = song
         return found
 
+    def preview(self, track_id: str, country: str | None = None) -> str:
+        """Apple's own 30-second preview of the song (a public AAC file)."""
+        for store in self._stores(country):
+            try:
+                rows = self._lookup(id=track_id, country=store)
+            except (httpx.HTTPError, ValueError):
+                continue
+            url = next((r.get("previewUrl") for r in rows if r.get("previewUrl")), None)
+            if url:
+                return url
+        raise Unavailable("Apple Music: no preview for this song")
+
     def details(self, track_id: str, country: str | None = None) -> dict:
         song = self.tracks([track_id], country).get(track_id)
         if not song:
