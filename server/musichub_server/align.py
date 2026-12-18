@@ -1,5 +1,5 @@
 """Timing for lyrics that have none (plain text): the song is transcribed by Whisper (faster-whisper,
-on the CPU), with a time for every word, and the lyric lines are lined up with what was heard.
+on the CPU; no speech detector, which takes singing over music for noise), with a time for every word, and the lyric lines are lined up with what was heard.
 
 Sung words are often misheard, so the match is by characters, in order (difflib): a line counts as
 heard when enough of its characters turn up in the transcript, and starts where its first heard
@@ -159,7 +159,7 @@ def align(audio: Path, text: str, duration: float, models_dir: Path) -> tuple[st
         return None, 0.0
     model = _whisper(models_dir)
     segments, info = model.transcribe(_samples(audio), language=language(text), word_timestamps=True,
-                                      vad_filter=True, condition_on_previous_text=False, beam_size=5)
+                                      vad_filter=False, condition_on_previous_text=False, beam_size=5)
     heard: list[tuple[str, float]] = []
     for seg in segments:
         for w in seg.words or []:
