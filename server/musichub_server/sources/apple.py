@@ -15,9 +15,11 @@ import httpx
 from . import UA, Unavailable
 
 API = "https://itunes.apple.com/lookup"
-# Stores asked first for a song's names: the US store gives Chinese songs English names ("Daqiang Hu"),
-# the China store the original ones (胡大墙), which match NetEase. Western songs read the same in both.
-NAME_STORES = ("cn",)
+# A song's names in the language it was released in. Each store shows names in its own language
+# where it has a translation: the US store calls 胡大墙 "Daqiang Hu", the China store calls Frank
+# Sinatra 弗兰克・辛纳特拉. Asking the song's own store and these, the name most of them agree on is
+# the original (translations differ from store to store); a tie keeps the song's own store's name.
+NAME_STORES = ("cn", "jp", "kr")
 
 
 def _cand(r: dict) -> dict:
@@ -42,21 +44,28 @@ class Apple:
         return r.json().get("results") or []
 
     def _stores(self, country: str | None) -> list[str]:
-        return list(dict.fromkeys([*NAME_STORES, country or self.country]))
+        return list(dict.fromkeys([country or self.country, *NAME_STORES]))
 
     def tracks(self, ids: list[str], country: str | None = None) -> dict[str, dict]:
-        """Candidates by track id, from the first store (NAME_STORES, then `country`) that has each."""
-        found: dict[str, dict] = {}
+        """Candidates by track id: details from the song's own store (else the first store that has
+        it), title, artist and album as most stores name them (see NAME_STORES)."""
+        ids = [i for i in dict.fromkeys(ids) if i.isdigit()]
+        seen: dict[str, list[dict]] = {}          # id -> its candidate in each store, own store first
         for store in self._stores(country):
-            left = [i for i in ids if i not in found and i.isdigit()]
-            for k in range(0, len(left), 150):
+            for k in range(0, len(ids), 150):
                 try:
-                    rows = self._lookup(id=",".join(left[k:k + 150]), country=store)
+                    rows = self._lookup(id=",".join(ids[k:k + 150]), country=store)
                 except (httpx.HTTPError, ValueError):
                     continue
                 for row in rows:
                     if row.get("wrapperType") == "track":
-                        found[str(row.get("trackId"))] = _cand(row)
+                        seen.setdefault(str(row.get("trackId")), []).append(_cand(row))
+        found = {}
+        for tid, versions in seen.items():
+            song = dict(versions[0])
+            for field in ("title", "artist", "album"):
+                song[field] = _vote([v[field] for v in versions])
+            found[tid] = song
         return found
 
     def details(self, track_id: str, country: str | None = None) -> dict:
@@ -74,12 +83,12 @@ class Apple:
                 rows = []
             if any(r.get("wrapperType") == "track" for r in rows):
                 break
-        coll = next((r for r in rows if r.get("wrapperType") == "collection"), {})
         songs = [_cand(r) for r in rows if r.get("wrapperType") == "track"]
         if not songs:
             raise Unavailable("Apple Music: album not found")
-        return re.sub(r" - (Single|EP)$", "", coll.get("collectionName") or "") or "Apple Music album", songs
-
+        named = self.tracks([s["source_id"] for s in songs], country)
+        songs = [named.get(s["source_id"]) or s for s in songs]
+        return songs[0]["album"] or "Apple Music album", songs
 
     def playlist(self, url: str, country: str | None = None) -> tuple[str, list[dict]]:
         r = self.http.get(url, headers={"Accept-Language": "en-US,en;q=0.8"}, follow_redirects=True)
@@ -143,3 +152,11 @@ def parse_playlist_page(html: str) -> tuple[str, list[dict], int | None]:
 def country_of(url: str | None) -> str | None:
     m = re.search(r"music\.apple\.com/([a-z]{2})/", url or "")
     return m.group(1) if m else None
+
+
+def _vote(names: list[str]) -> str:
+    """The name most stores agree on; on a tie, the first (the song's own store)."""
+    names = [n for n in names if n]
+    if not names:
+        return ""
+    return max(names, key=lambda n: (names.count(n), -names.index(n)))
