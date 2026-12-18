@@ -78,3 +78,13 @@ def test_apple_playlist_page():
     assert songs[0]["artist"] == "周杰伦" and songs[0]["duration"] == 269.0
     assert songs[1]["album"] == "Song" and songs[1]["artwork_url"] == "https://x/a.jpg/1200x1200bb.jpg"
     assert parse_playlist_page("<html></html>") == ("", [], None)
+
+
+def test_apple_original_names():
+    from musichub_server.sources.apple import _same_chinese, _vote
+    assert _vote(["Frank Sinatra", "弗兰克・辛纳特拉", "法蘭克辛納屈", "フランク・シナトラ", "프랭크 시나트라"]) == "Frank Sinatra"
+    assert _vote(["Daqiang Hu", "胡大墙", "胡大牆", "胡大墙", "胡大墙"]) == "胡大墙"
+    assert _vote(["Barbra Streisand", "BARBRA STREISAND", "BARBRA STREISAND"]) == "Barbra Streisand"
+    assert _vote(["KOYOTE", "???", "???"]) == "KOYOTE"
+    assert _same_chinese("周杰伦", "周杰倫") and _same_chinese("萧敬腾", "蕭敬騰")
+    assert not _same_chinese("弗兰克・辛纳特拉", "法蘭克辛納屈") and not _same_chinese("泰勒·斯威夫特", "泰勒絲")

@@ -174,16 +174,28 @@ def country_of(url: str | None) -> str | None:
 
 
 def _vote(names: list[str]) -> str:
-    """The name most stores agree on; on a tie, the first (the song's own store)."""
-    names = [n for n in names if n]
+    """The name most stores agree on (ignoring case); on a tie, the first (the song's own store).
+    Names a store couldn't show ("???") don't count."""
+    names = [n for n in names if n and not _garbled(n)]
     if not names:
         return ""
-    return max(names, key=lambda n: (names.count(n), -names.index(n)))
+    folded = [n.casefold() for n in names]
+    best = max(folded, key=lambda f: (folded.count(f), -folded.index(f)))
+    return names[folded.index(best)]
+
+
+def _garbled(name: str) -> bool:
+    return "??" in name or "\ufffd" in name
 
 
 def _same_chinese(a: str, b: str) -> bool:
     """Both written in CJK and mostly the same characters (simplified vs traditional of one name)."""
-    ca, cb = set(CJK.findall(a or "")), set(CJK.findall(b or ""))
-    if not ca or not cb:
+    if _garbled(a or "") or _garbled(b or ""):
         return False
+    la, lb = CJK.findall(a or ""), CJK.findall(b or "")
+    if not la or not lb:
+        return False
+    if len(la) == len(lb) and len(la) * 2 >= len(re.sub(r"\W", "", a)):   # 萧敬腾 / 蕭敬騰: every character converted
+        return True
+    ca, cb = set(la), set(lb)
     return len(ca & cb) / max(len(ca), len(cb)) >= 0.5
