@@ -9,7 +9,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from . import config
+from . import clips, config
 from .db import Database, track_json
 from .discover import Discover
 from .hub import Hub
@@ -118,7 +118,7 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
     @app.get("/v1/discover", dependencies=[v1])
     def discover(refresh: bool = False):
         """For You: sections of songs to discover (see discover.py)."""
-        return discover_.sections(refresh)
+        return discover_.with_ready(discover_.sections(refresh))
 
     # ---- library ------------------------------------------------------------------------
     @app.get("/v1/library", dependencies=[v1])
@@ -185,7 +185,7 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
             raise HTTPException(404, str(e))
         except RuntimeError as e:
             raise HTTPException(502, str(e))
-        return FileResponse(path, media_type="audio/mp4")
+        return FileResponse(path, media_type=clips.MEDIA_TYPES.get(path.suffix, "audio/mp4"))
 
     @app.post("/v1/tracks/{tid}/lyrics/search", dependencies=[v1])
     def search_lyrics(tid: str):

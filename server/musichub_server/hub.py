@@ -203,19 +203,30 @@ class Hub:
             raise Unavailable("only NetEase and YouTube songs can be played in full")
         return self.clip_of(source, source_id, 0.0, length=None)
 
+    def listen_ready(self, source: str, source_id: str) -> bool:
+        """Made already: plays at once."""
+        return clips.cached(self.tmp_dir / "clips", f"{source}:{source_id}", 0.0, None) is not None
+
     def clip_of(self, source: str, source_id: str, start: float, country: str | None = None,
                 length: float | None = clips.LENGTH) -> Path:
         """A clip from a source's own stream (a search result, or the song as it was shared)."""
-        headers = None
+        key = f"{source}:{source_id}"
+        if made := clips.cached(self.tmp_dir / "clips", key, start, length):
+            return made                       # before asking the source for its address (a second or more)
+        headers, copy = None, None
         if source == "netease":
             url = self.netease.stream(source_id)
+            copy = _audio_ext(url)
         elif source in ("youtube", "ytmusic"):
             url, headers = self.youtube.stream(source_id)
+            copy = "m4a" if "mime=audio%2Fmp4" in url else None
         elif source == "apple":
             url, start = self.apple.preview(source_id, country), 0.0     # Apple's preview is a clip already
         else:
             raise Unavailable("nothing to play for this source")
-        return clips.make(self.tmp_dir / "clips", f"{source}:{source_id}", url, start, headers, length)
+        # a whole song keeps the source's own audio (no converting: seconds sooner); a clip is cut exactly
+        return clips.make(self.tmp_dir / "clips", key, url, start, headers, length,
+                          copy=copy if length is None else None)
 
     def track_clip(self, tid: str, start: float | None) -> Path:
         """A clip of the downloaded file (what the library has now)."""
@@ -503,3 +514,10 @@ class Hub:
     def disk_cleanup(self) -> None:
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
+
+
+def _audio_ext(url: str) -> str | None:
+    """"mp3" or "m4a" when the address says the file is one (kept as it is), else None (converted)."""
+    from urllib.parse import urlparse
+    ext = Path(urlparse(url).path).suffix.lower().lstrip(".")
+    return ext if ext in ("mp3", "m4a") else None

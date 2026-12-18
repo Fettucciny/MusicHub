@@ -26,7 +26,9 @@ struct ForYouView: View {
         guard !tracks.isEmpty else { return }
         clip.stop()
         played += 1
-        player.play(tracks, startAt: first.flatMap(Track.init(listening:)), shuffled: true)
+        // shuffled: start on a song the server has made already, so music starts at once
+        let start = first ?? songs.filter { $0.ready == true }.randomElement()
+        player.play(tracks, startAt: start.flatMap(Track.init(listening:)), shuffled: true)
     }
 
     var body: some View {

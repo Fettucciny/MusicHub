@@ -270,3 +270,29 @@ def test_same_song_asked_for_at_once(tmp_path):
                              range(4)))
     assert len(set(outs)) == 1 and outs[0].stat().st_size > 1000
     assert not list((tmp_path / "clips").glob("*.part.m4a"))
+
+
+def test_for_you_starts_quickly(client):
+    """YouTube Music's picks play from NetEase when NetEase has them; the first songs are made
+    ahead; a song made already is served without asking its source again; nothing is converted."""
+    hub = client.hub
+    hub.db.add_track({"source": "ytmusic", "source_id": "seed", "title": "Seed", "artist": "Band",
+                      "album": "", "duration": 2}, None)
+    hub.db.q("UPDATE tracks SET status = 'ready', source = 'ytmusic', source_id = 'seed'")
+    hub.netease.daily = lambda: []
+    hub.netease.styles = lambda sid: []
+    hub.youtube.radio = lambda vid, limit=15: [
+        {"source": "ytmusic", "source_id": "yt2", "title": "VIP Song", "artist": "Someone", "album": "", "duration": 2},
+        {"source": "ytmusic", "source_id": "yt9", "title": "Only Here", "artist": "Elsewhere", "album": "", "duration": 2}]
+    sections = client.get("/v1/discover", headers=H).json()
+    radio = next(s for s in sections if s["id"].startswith("radio:"))
+    assert [(s["source"], s["source_id"]) for s in radio["songs"]] == [("netease", "2"), ("ytmusic", "yt9")]
+    # made ahead in the background (the YouTube one can't be: the fake has no stream)
+    end = time.time() + 30
+    while not radio["songs"][0].get("ready") and time.time() < end:
+        time.sleep(0.3)
+        radio = next(s for s in client.get("/v1/discover", headers=H).json() if s["id"].startswith("radio:"))
+    assert radio["songs"][0]["ready"] and not radio["songs"][1]["ready"]
+    hub.netease.stream = lambda sid: (_ for _ in ()).throw(AssertionError("asked the source again"))
+    r = client.get("/v1/listen/netease/2", headers=H)
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/mpeg"      # NetEase's MP3, as it was

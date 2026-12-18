@@ -7,6 +7,11 @@ most of each make a section of that style's popular songs. Around them:
 - "Sounds like …": YouTube Music's radio after a song in the library, without that song's artist
 No artist appears more than twice in For You, and songs in the library are left out. Built in the
 background and kept for a few hours.
+
+Songs start sooner from NetEase (about 4 s the first time) than from YouTube (about 8 s: finding
+YouTube's audio takes most of it), so a song YouTube Music recommends is played from NetEase when
+NetEase has the same song, and from YouTube only when it hasn't. The first songs of each section
+are made ahead, so pressing play starts at once.
 """
 from __future__ import annotations
 
@@ -18,6 +23,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
+from . import match
 from .match import norm
 
 log = logging.getLogger("musichub")
@@ -25,6 +31,7 @@ KEEP_S = 3 * 3600
 LOOKUPS_PER_BUILD = 80      # songs whose styles are looked up per build (the rest next time)
 STYLE_SECTIONS = 4
 PER_ARTIST = 2
+MAKE_AHEAD = 2         # songs per section made ready to play before anyone asks
 
 
 class Discover:
@@ -35,6 +42,7 @@ class Discover:
         self._cache: tuple[float, list[dict]] | None = None
         self._styles_file = hub.cfg.data_dir / "styles.json"
         self._names: dict[int, str] | None = None
+        self._ahead = ThreadPoolExecutor(max_workers=1, thread_name_prefix="make-ahead")
 
     def warm(self) -> None:
         """Build For You in the background (at startup), so the first look is quick."""
@@ -54,7 +62,44 @@ class Discover:
             built = self._build()
         with self._lock:
             self._cache = (time.time(), built)
+        self._make_ahead(built)
         return built
+
+    def with_ready(self, sections: list[dict]) -> list[dict]:
+        """The sections, each song marked `ready` when it's made already (plays at once)."""
+        return [{**sec, "songs": [{**s, "ready": self.hub.listen_ready(s["source"], s["source_id"])}
+                                  for s in sec["songs"]]} for sec in sections]
+
+    def _make_ahead(self, sections: list[dict]) -> None:
+        """Make the first songs of each section in the background, one at a time."""
+        def make(s):
+            try:
+                self.hub.listen(s["source"], s["source_id"])
+            except Exception as e:  # noqa: BLE001 (it's made when played instead)
+                log.info("make ahead %s:%s: %s", s["source"], s["source_id"], e)
+        for rank in range(MAKE_AHEAD):
+            for sec in sections:
+                if rank < len(sec["songs"]):
+                    self._ahead.submit(make, sec["songs"][rank])
+
+    def _netease_copy(self, song: dict) -> dict:
+        """The same song on NetEase, if NetEase has it and can play it; else the song as it was."""
+        hub = self.hub
+        if song.get("source") == "netease" or not hub.netease.enabled:
+            return song
+        try:
+            found = hub.netease.search(f"{song['title']} {(song.get('artist') or '').split(' / ')[0]}", 5)
+            cand, score = match.best(song, found)
+            if cand and score >= match.AUTO_ACCEPT:
+                hub.netease.stream(cand["source_id"])        # raises when this account can't play it
+                return {**cand, "was": [song.get("title", ""), song.get("artist", "")]}
+        except Exception as e:  # noqa: BLE001 (YouTube's then)
+            log.info("NetEase copy of %s: %s", song.get("title"), e)
+        return song
+
+    def _faster(self, songs: list[dict]) -> list[dict]:
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            return list(ex.map(self._netease_copy, songs))
 
     # ---- styles of the library ------------------------------------------------------------
     def _load_styles(self) -> dict[str, dict]:
@@ -115,8 +160,10 @@ class Discover:
             out = []
             for s in songs:
                 k = _key(s.get("title", ""), s.get("artist", ""))
-                if ((s.get("source"), s.get("source_id")) in have or k in names or k in shown
-                        or not s.get("source_id") or per_artist[k[1]] >= PER_ARTIST or _like(k, avoid)):
+                was = _key(*s["was"]) if s.get("was") else k     # as YouTube spelled it (before NetEase's copy)
+                if ((s.get("source"), s.get("source_id")) in have or k in names or was in names or k in shown
+                        or not s.get("source_id") or per_artist[k[1]] >= PER_ARTIST
+                        or _like(k, avoid) or _like(was, avoid)):
                     continue
                 shown.add(k)
                 per_artist[k[1]] += 1
@@ -144,7 +191,7 @@ class Discover:
         yt_seeds = [r for r in rows if r["source"] in ("ytmusic", "youtube")]
         for seed in random.sample(yt_seeds, min(2, len(yt_seeds))):
             jobs.append((f"Sounds like {seed['title']}", "Similar music by other artists", f"radio:{seed['id']}",
-                         lambda seed=seed: hub.youtube.radio(seed["source_id"], 25), 12, _key(seed["title"], seed["artist"])))
+                         lambda seed=seed: self._faster(hub.youtube.radio(seed["source_id"], 25)), 12, _key(seed["title"], seed["artist"])))
 
         def run(job):
             title, subtitle, sid, fetch, limit, avoid = job

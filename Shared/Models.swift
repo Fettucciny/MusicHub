@@ -95,6 +95,8 @@ struct Candidate: Codable, Identifiable, Hashable, Sendable {
     let artworkUrl: String?
     /// The library's song, when the library has it already (search results).
     var libraryId: String? = nil
+    /// For You: made on the server already, so it starts at once.
+    var ready: Bool? = nil
 
     /// The server path of a 30-second clip of it.
     var clipPath: String? { sourceId.map { "v1/clip/\(source)/\($0)" } }

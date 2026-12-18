@@ -21,22 +21,37 @@ def _lock(name: str) -> threading.Lock:
         return _locks.setdefault(name, threading.Lock())
 
 
+MEDIA_TYPES = {".m4a": "audio/mp4", ".mp3": "audio/mpeg"}
+
+
+def _stem(key: str, start: float, length: float | None) -> str:
+    return hashlib.sha1(f"{key}@{start:.0f}/{length}".encode()).hexdigest()[:20]
+
+
+def cached(dest_dir: Path, key: str, start: float = 0.0, length: float | None = LENGTH) -> Path | None:
+    """The clip if it's made already (asked before looking up the source: that takes a second)."""
+    for ext in MEDIA_TYPES:
+        f = dest_dir / (_stem(key, start, length) + ext)
+        if f.is_file() and f.stat().st_size > 0:
+            return f
+    return None
+
+
 def make(dest_dir: Path, key: str, src: str, start: float, headers: dict | None = None,
-         length: float | None = LENGTH) -> Path:
+         length: float | None = LENGTH, copy: str | None = None) -> Path:
     """The clip of `src` (a file path or an http URL) from `start` seconds, as .m4a; `length`
-    None: all of it (a whole song to listen to)."""
+    None: all of it (a whole song to listen to). `copy` ("m4a" or "mp3", what `src` is): keep its
+    audio as it is rather than converting it (seconds faster; the phone plays either)."""
     dest_dir.mkdir(parents=True, exist_ok=True)
     _sweep(dest_dir)
-    out = dest_dir / (hashlib.sha1(f"{key}@{start:.0f}/{length}".encode()).hexdigest()[:20] + ".m4a")
-    if out.is_file() and out.stat().st_size > 0:
-        return out
-    with _lock(out.name):
-        if out.is_file() and out.stat().st_size > 0:      # made while this request waited
-            return out
-        return _make(out, src, start, headers, length)
+    stem = _stem(key, start, length)
+    with _lock(stem):
+        if done := cached(dest_dir, key, start, length):      # made while this request waited
+            return done
+        return _make(dest_dir / (stem + "." + (copy or "m4a")), src, start, headers, length, bool(copy))
 
 
-def _make(out: Path, src: str, start: float, headers: dict | None, length: float | None) -> Path:
+def _make(out: Path, src: str, start: float, headers: dict | None, length: float | None, copy: bool) -> Path:
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y"]
     if headers:
         ua = headers.get("User-Agent")
@@ -47,9 +62,10 @@ def _make(out: Path, src: str, start: float, headers: dict | None, length: float
             cmd += ["-headers", rest]
     if start > 0:
         cmd += ["-ss", f"{start:.1f}"]
-    tmp = out.with_suffix(".part.m4a")
-    cmd += ["-i", src] + (["-t", str(length)] if length else []) + ["-vn", "-map", "0:a:0", "-c:a", "aac", "-b:a", "160k",
-            "-movflags", "+faststart", str(tmp)]
+    tmp = out.with_suffix(".part" + out.suffix)
+    cmd += ["-i", src] + (["-t", str(length)] if length else []) + ["-vn", "-map", "0:a:0"]
+    cmd += ["-c:a", "copy"] if copy else ["-c:a", "aac", "-b:a", "160k"]
+    cmd += (["-movflags", "+faststart"] if out.suffix == ".m4a" else ["-write_xing", "1"]) + [str(tmp)]
     r = subprocess.run(cmd, capture_output=True, timeout=90 if length else 300)
     if r.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
         tmp.unlink(missing_ok=True)
@@ -67,7 +83,7 @@ def start_for(duration: float | None, wanted: float = 45.0) -> float:
 
 def _sweep(folder: Path, max_age: float = 86400) -> None:
     now = time.time()
-    for f in folder.glob("*.m4a"):
+    for f in [*folder.glob("*.m4a"), *folder.glob("*.mp3")]:
         try:
             if now - f.stat().st_mtime > max_age:
                 f.unlink()
