@@ -216,9 +216,10 @@ class Hub:
         log.info("ready: %s – %s from %s (%.2f)", meta["artist"], meta["title"], cand["source"], score)
 
     def _metadata(self, want: dict, cand: dict) -> dict:
-        """Apple's details are the cleanest when the link came from Apple Music; otherwise the
-        downloaded source's own details, filling gaps from the shared item."""
-        primary, other = (want, cand) if want.get("source") == "apple" else (cand, want)
+        """A catalog link (Apple Music, NetEase) has the cleanest details, in the form the user saw
+        when sharing; otherwise (YouTube videos, searches) the downloaded source's own details,
+        filling gaps from the shared item."""
+        primary, other = (want, cand) if want.get("source") in ("apple", "netease") else (cand, want)
         if want.get("query"):
             primary, other = cand, {}
         meta = {k: primary.get(k) or other.get(k) for k in ("title", "artist", "album", "track_no", "year", "duration")}
