@@ -1,0 +1,171 @@
+"""The API end to end with fake sources (no network): share -> match -> download -> tag -> sync -> audio."""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from musichub_server import config, lyrics
+from musichub_server.db import Database
+from musichub_server.hub import Hub
+from musichub_server.main import create_app
+from musichub_server.sources import Downloaded, Unavailable
+
+pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+TOKEN = "t" * 32
+H = {"Authorization": f"Bearer {TOKEN}"}
+
+
+def tone(path: Path, codec: list[str]) -> None:
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                    *codec, str(path)], check=True)
+
+
+class FakeNetEase:
+    enabled = True
+
+    def __init__(self):
+        self.songs = {"1": {"source": "netease", "source_id": "1", "title": "晴天", "artist": "周杰伦",
+                            "album": "叶惠美", "duration": 2, "track_no": 3, "year": 2003, "artwork_url": None},
+                      "2": {"source": "netease", "source_id": "2", "title": "VIP Song", "artist": "Someone",
+                            "album": "", "duration": 2, "track_no": None, "year": None, "artwork_url": None}}
+
+    def search(self, query, limit=8):
+        return [s for s in self.songs.values() if s["title"].lower() in query.lower()]
+
+    def details(self, sid):
+        if sid not in self.songs:
+            raise Unavailable("NetEase: no such song")
+        return dict(self.songs[sid])
+
+    def playlist(self, pid):
+        return "My NetEase list", [dict(s) for s in self.songs.values()]
+
+    def album(self, aid):
+        return self.playlist(aid)
+
+    def resolve_short(self, url):
+        return "https://music.163.com/song?id=1"
+
+    def lyrics(self, sid):
+        return "[00:00.00]故事的小黄花"
+
+    def download(self, cand, dest):
+        if cand["source_id"] == "2":
+            raise Unavailable("NetEase: not playable with this account (VIP, region or removed)")
+        path = dest.with_suffix(".flac")
+        tone(path, ["-c:a", "flac"])
+        return Downloaded(path, "flac")
+
+    def account(self):
+        return {"configured": True, "logged_in": True, "nickname": "me", "vip": True}
+
+
+class FakeYouTube:
+    def search(self, query, source, limit=8):
+        return [{"source": source, "source_id": "yt2", "title": "VIP Song", "artist": "Someone", "album": "",
+                 "duration": 2, "artwork_url": None}] if "vip" in query.lower() else []
+
+    def details(self, vid, source):
+        return {"source": source, "source_id": vid, "title": "VIP Song", "artist": "Someone", "album": "",
+                "duration": 2, "artwork_url": None}
+
+    def playlist(self, pid, source):
+        return "YT list", [self.details("yt2", source)]
+
+    def download(self, cand, dest):
+        path = dest.with_suffix(".m4a")
+        tone(path, ["-c:a", "aac", "-b:a", "128k"])
+        return Downloaded(path, "m4a")
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(lyrics, "lrclib", lambda *a, **k: None)
+    cfg = config.Config(token=TOKEN, data_dir=tmp_path / "data", music_dir=tmp_path / "music",
+                        netease_api="http://fake", netease_cookie_file=tmp_path / "c.txt",
+                        youtube_cookies=tmp_path / "y.txt", pot_provider="", workers=1)
+    db = Database(cfg.db_path)
+    hub = Hub(cfg, db, netease=FakeNetEase(), youtube=FakeYouTube(), apple=object(), start_workers=False)
+    with TestClient(create_app(cfg, hub)) as c:
+        c.hub = hub
+        yield c
+
+
+def wait(client, pred, timeout=30):
+    end = time.time() + timeout
+    while time.time() < end:
+        lib = client.get("/v1/library", headers=H).json()
+        if pred(lib):
+            return lib
+        time.sleep(0.2)
+    raise AssertionError(f"timed out: {lib}")
+
+
+def test_auth(client):
+    assert client.get("/health").json()["ok"]
+    assert client.get("/v1/library").status_code == 401
+    assert client.get("/v1/library", headers={"Authorization": "Bearer nope"}).status_code == 401
+
+
+def test_share_song_downloads_tags_and_serves(client):
+    r = client.post("/v1/share", headers=H, json={"text": "分享周杰伦的单曲《晴天》: https://163cn.tv/x (来自@网易云音乐)"})
+    assert r.status_code == 200
+    lib = wait(client, lambda l: any(t["status"] == "ready" for t in l["tracks"]))
+    t = next(t for t in lib["tracks"] if t["status"] == "ready")
+    assert (t["title"], t["artist"], t["source"], t["codec"], t["phone_codec"]) == ("晴天", "周杰伦", "netease", "flac", "aac")
+    assert t["has_lyrics"]
+    row = client.hub.db.track(t["id"])
+    assert Path(row["original_path"]).name == "03 晴天.flac" and Path(row["original_path"]).parent.name == "叶惠美"
+    audio = client.get(f"/v1/tracks/{t['id']}/audio", headers=H)
+    assert audio.status_code == 200 and audio.headers["content-type"] == "audio/mp4" and len(audio.content) > 1000
+    ranged = client.get(f"/v1/tracks/{t['id']}/audio", headers={**H, "Range": "bytes=0-99"})
+    assert ranged.status_code == 206 and len(ranged.content) == 100
+    assert "小黄花" in client.get(f"/v1/tracks/{t['id']}/lyrics", headers=H).text
+    # sharing it again doesn't download a second copy
+    client.post("/v1/share", headers=H, json={"url": "https://music.163.com/song?id=1"})
+    time.sleep(1)
+    assert len([x for x in client.get("/v1/library", headers=H).json()["tracks"]]) == 1
+
+
+def test_playlist_falls_back_to_next_source_and_syncs_incrementally(client):
+    client.post("/v1/share", headers=H, json={"url": "https://music.163.com/#/playlist?id=9"})
+    lib = wait(client, lambda l: len(l["tracks"]) == 2 and all(t["status"] in ("ready", "review") for t in l["tracks"]))
+    assert len(lib["playlists"]) == 1 and lib["playlists"][0]["name"] == "My NetEase list"
+    assert len(lib["playlists"][0]["track_ids"]) == 2
+    vip = next(t for t in lib["tracks"] if t["title"] == "VIP Song")
+    assert vip["source"] == "ytmusic" and vip["phone_codec"] == "aac"   # AAC original is sent as it is
+    rev = lib["rev"]
+    assert client.get(f"/v1/library?since={rev}", headers=H).json()["tracks"] == []
+    pid = lib["playlists"][0]["id"]
+    client.patch(f"/v1/playlists/{pid}", headers=H, json={"name": "Renamed", "track_ids": [vip["id"]]})
+    client.patch(f"/v1/tracks/{vip['id']}", headers=H, json={"title": "VIP Song (edit)"})
+    delta = client.get(f"/v1/library?since={rev}", headers=H).json()
+    assert [p["name"] for p in delta["playlists"]] == ["Renamed"] and delta["playlists"][0]["track_ids"] == [vip["id"]]
+    assert [t["title"] for t in delta["tracks"]] == ["VIP Song (edit)"]
+    client.delete(f"/v1/tracks/{vip['id']}", headers=H)
+    delta2 = client.get(f"/v1/library?since={delta['rev']}", headers=H).json()
+    assert delta2["deleted_tracks"] == [vip["id"]] and delta2["playlists"][0]["track_ids"] == []
+
+
+def test_failed_and_settings(client):
+    client.put("/v1/settings", headers=H, json={"source_order": ["netease"]})
+    client.post("/v1/share", headers=H, json={"url": "https://music.163.com/song?id=2"})
+    lib = wait(client, lambda l: any(t["status"] == "failed" for t in l["tracks"]))
+    assert "VIP" in lib["tracks"][0]["error"]
+    assert client.put("/v1/settings", headers=H, json={"source_order": ["bogus"]}).status_code == 400
+    bad = client.post("/v1/share", headers=H, json={"url": "https://example.com/"}).json()
+    time.sleep(0.5)
+    assert client.get(f"/v1/jobs/{bad['id']}", headers=H).json()["status"] == "failed"
+    status = client.get("/v1/status", headers=H).json()
+    assert status["source_order"] == ["netease"] and status["netease"]["vip"]
+
+
+def test_youtube_cookies_upload(client):
+    r = client.put("/v1/youtube/cookies", headers={**H, "Content-Type": "text/plain"},
+                   content="# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tX\tY\n")
+    assert r.status_code == 200 and client.hub.cfg.youtube_cookies.is_file()

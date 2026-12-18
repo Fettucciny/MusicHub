@@ -1,0 +1,49 @@
+name: Build
+
+# Compile check without signing, for pull requests and by hand (Actions → Build → Run workflow).
+# Pushes to main are built by the TestFlight workflow (macOS minutes count tenfold on private
+# repos; this one is public, but there's no need to build twice).
+
+on:
+  pull_request:
+    paths: [MusicHub/**, MusicHubShare/**, Shared/**, project.yml, .github/workflows/build.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+
+      - name: Generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build (no code signing)
+        run: |
+          set -o pipefail
+          xcodebuild -project MusicHub.xcodeproj -scheme MusicHub -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" PROVISIONING_PROFILE_SPECIFIER="" \
+            build | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          test -f build/Build/Products/Release-iphoneos/MusicHub.app/MusicHub || { grep -E "error:" build.log | sort -u | head -60; exit 1; }
+
+      - name: Warnings in our code
+        run: |
+          grep -E "/(MusicHub|MusicHubShare|Shared)/[^ ]+\.swift:[0-9]+:[0-9]+: warning:" build.log | sort -u | head -40 \
+            | sed -E 's#^.*/((MusicHub|MusicHubShare|Shared)/[^:]+):([0-9]+):[0-9]+: warning: (.*)$#::warning file=\1,line=\3::\4#' || true

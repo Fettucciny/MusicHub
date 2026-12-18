@@ -1,0 +1,284 @@
+"""The work: a shared link becomes tracks (and maybe a playlist); each track is matched against the
+sources in the user's order, downloaded, tagged and filed into the library."""
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from . import files, links, lyrics, match
+from .config import SOURCES, Config
+from .db import Database
+from .sources import Unavailable
+from .sources.apple import Apple, country_of
+from .sources.netease import NetEase
+from .sources.youtube import YouTube
+
+log = logging.getLogger("musichub")
+
+
+class Hub:
+    def __init__(self, cfg: Config, db: Database, netease: NetEase | None = None, youtube: YouTube | None = None,
+                 apple: Apple | None = None, start_workers: bool = True):
+        self.cfg, self.db = cfg, db
+        self.netease = netease or NetEase(cfg)
+        self.youtube = youtube or YouTube(cfg)
+        self.apple = apple or Apple()
+        self.pool = ThreadPoolExecutor(max_workers=max(1, cfg.workers), thread_name_prefix="musichub")
+        self._busy: set[str] = set()
+        self._lock = threading.Lock()
+        for d in (cfg.data_dir, cfg.music_dir, cfg.phone_dir, cfg.art_dir, self.tmp_dir):
+            d.mkdir(parents=True, exist_ok=True)
+        if start_workers:
+            self.disk_cleanup()     # half-finished downloads from before a restart
+            self.resume()
+
+    @property
+    def tmp_dir(self) -> Path:
+        return self.cfg.data_dir / "tmp"
+
+    # ---- settings ---------------------------------------------------------------------------
+    def source_order(self) -> list[str]:
+        order = self.db.setting("source_order") or self.cfg.source_order
+        return [s for s in order if s in SOURCES]
+
+    def enabled(self, source: str) -> bool:
+        return self.netease.enabled if source == "netease" else True
+
+    # ---- queueing ---------------------------------------------------------------------------
+    def resume(self) -> None:
+        for row in self.db.q("SELECT id FROM jobs WHERE status IN ('queued', 'running') ORDER BY created_at"):
+            self.pool.submit(self._safe, self.run_job, row[0])
+        for tid in self.db.pending_tracks():
+            self.queue_track(tid)
+
+    def _safe(self, fn, *args) -> None:
+        try:
+            fn(*args)
+        except Exception:  # noqa: BLE001 (a worker must never die)
+            log.exception("%s%s failed", fn.__name__, args)
+
+    def queue_track(self, tid: str) -> None:
+        with self._lock:
+            if tid in self._busy:
+                return
+            self._busy.add(tid)
+        self.pool.submit(self._safe, self.process_track, tid)
+
+    def share(self, url: str | None, text: str | None, playlist_id: str | None, new_playlist: bool | None) -> str:
+        jid = self.db.add_job(url, text, playlist_id, bool(new_playlist) if new_playlist is not None else True)
+        self.pool.submit(self._safe, self.run_job, jid)
+        return jid
+
+    # ---- jobs: link -> wanted songs ---------------------------------------------------------
+    def resolve(self, link: links.Link) -> tuple[str | None, list[dict]]:
+        """(playlist name for a list, the songs wanted). Song dicts carry the shared item's
+        source and id, so a song already on that source can be taken as it is."""
+        if link.source == "netease" and link.kind == "short":
+            target = links.parse(self.netease.resolve_short(link.id))
+            if not target or target.kind == "short":
+                raise Unavailable("can't open this NetEase short link")
+            link = target
+        if link.source == "netease":
+            if link.kind == "song":
+                return None, [self.netease.details(link.id)]
+            if link.kind == "playlist":
+                return self.netease.playlist(link.id)
+            return self.netease.album(link.id)
+        if link.source in ("ytmusic", "youtube"):
+            if link.kind == "song":
+                return None, [self.youtube.details(link.id, link.source)]
+            return self.youtube.playlist(link.id, link.source)
+        if link.source == "apple":
+            country = country_of(link.url)
+            if link.kind == "song":
+                return None, [self.apple.details(link.id, country)]
+            if link.kind == "album":
+                return self.apple.album(link.id, country)
+            raise Unavailable("Apple Music playlists can't be read here: share its songs or albums instead")
+        return None, [{"query": link.id, "title": link.id, "artist": ""}]
+
+    def run_job(self, jid: str) -> None:
+        job = self.db.job(jid)
+        if not job:
+            return
+        self.db.update_job(jid, status="running", message="Reading the link…")
+        link = links.parse(job["url"] or job["text"] or "")
+        if not link:
+            self.db.update_job(jid, status="failed", message="That isn't a song or playlist link MusicHub knows")
+            return
+        try:
+            list_name, wanted = self.resolve(link)
+        except Unavailable as e:
+            self.db.update_job(jid, status="failed", message=str(e))
+            return
+        except Exception as e:  # noqa: BLE001
+            log.exception("resolving %s", link)
+            self.db.update_job(jid, status="failed", message=f"Couldn't read the link: {e}"[:300])
+            return
+        pid = job["playlist_id"] if job["playlist_id"] and self.db.playlist(job["playlist_id"]) else None
+        if not pid and list_name and job["new_playlist"]:
+            pid = self.db.add_playlist(list_name, link.url)
+        title = list_name or (f"{wanted[0].get('title')} – {wanted[0].get('artist')}".strip(" –") if wanted else "")
+        added = 0
+        for w in wanted:
+            existing = self.db.find_existing(w)
+            tid = existing["id"] if existing else self.db.add_track(w, link.url)
+            if pid:
+                self.db.append_to_playlist(pid, tid)
+            if not existing:
+                added += 1
+                self.queue_track(tid)
+        msg = f"{added} new song{'s' if added != 1 else ''}" + (f", {len(wanted) - added} already in the library"
+                                                               if len(wanted) - added else "")
+        self.db.update_job(jid, status="done", message=msg, title=title, total=len(wanted), playlist_id=pid)
+
+    # ---- tracks: match, download, tag -------------------------------------------------------
+    def _client(self, source: str):
+        return self.netease if source == "netease" else self.youtube
+
+    def find(self, source: str, want: dict) -> tuple[dict | None, float]:
+        """The best candidate for `want` on `source`, and how sure we are."""
+        hint_src, hint_id = want.get("source"), want.get("source_id")
+        if hint_id and hint_src == source:
+            return (want if source != "ytmusic" else self.youtube.details(hint_id, "ytmusic")), 1.0
+        if hint_id and hint_src in ("youtube", "ytmusic") and source in ("youtube", "ytmusic"):
+            cand = self.youtube.details(hint_id, source)      # the same video, as a song or as itself
+            return cand, 1.0
+        query = want.get("query") or f"{want.get('title', '')} {want.get('artist', '').split(' / ')[0]}".strip()
+        if not query:
+            return None, 0.0
+        found = self.netease.search(query) if source == "netease" else self.youtube.search(query, source)
+        return match.best(want, found)
+
+    def process_track(self, tid: str) -> None:
+        try:
+            self._process(tid)
+        finally:
+            with self._lock:
+                self._busy.discard(tid)
+
+    def _process(self, tid: str) -> None:
+        row = self.db.track(tid)
+        if not row:
+            return
+        want = json.loads(row["wanted"] or "{}")
+        order = [want["source"]] if want.get("pin") else self.source_order()
+        self.db.update_track(tid, status="matching", error=None)
+        reasons, got, cand, score = [], None, None, 0.0
+        tmp = self.tmp_dir / tid
+        for source in order:
+            if not self.enabled(source):
+                continue
+            try:
+                cand, score = self.find(source, want)
+                if not cand or score < match.REVIEW:
+                    reasons.append(f"{source}: no good match" + (f" (best {score:.2f})" if cand else ""))
+                    continue
+                self.db.update_track(tid, status="downloading", source=source, source_id=cand["source_id"])
+                got = self._client(source).download(cand, tmp)
+                break
+            except Unavailable as e:
+                reasons.append(str(e))
+            except Exception as e:  # noqa: BLE001
+                log.exception("track %s on %s", tid, source)
+                reasons.append(f"{source}: {e}"[:200])
+        if not got:
+            self.db.update_track(tid, status="failed", error="; ".join(reasons) or "no source is set up")
+            return
+        meta = self._metadata(want, cand)
+        info = files.probe(got.path)
+        meta["duration"] = info["duration"] or meta.get("duration")
+        cover = files.fetch(cand.get("artwork_url")) or files.fetch(want.get("artwork_url"))
+        netease_id = cand["source_id"] if cand["source"] == "netease" else self._netease_twin(meta)
+        text = lyrics.find(meta, netease_id, self.netease)
+        try:
+            files.tag(got.path, meta, cover, text)
+        except Exception:  # noqa: BLE001 (tags are nice to have)
+            log.exception("tagging %s", got.path)
+        old = (row["original_path"], row["phone_path"])
+        original = files.move_into_library(got.path, self.cfg.music_dir, meta)
+        phone, phone_codec = files.phone_copy(original, info["codec"], self.cfg.phone_dir, tid, self.cfg.phone_bitrate)
+        for p in old:
+            if p and Path(p) not in (original, phone):
+                Path(p).unlink(missing_ok=True)
+        self.db.update_track(
+            tid, title=meta["title"], artist=meta["artist"], album=meta.get("album") or "",
+            album_artist=meta.get("album_artist") or "", track_no=meta.get("track_no"), year=meta.get("year"),
+            duration=meta.get("duration"), source=cand["source"], source_id=cand["source_id"],
+            codec=info["codec"], bitrate=info["bitrate"], sample_rate=info["sample_rate"],
+            original_path=str(original), phone_path=str(phone), phone_size=phone.stat().st_size,
+            phone_codec=phone_codec, artwork=files.save_artwork(self.cfg.art_dir, cover), lyrics=text,
+            match_score=score, status="ready" if score >= match.AUTO_ACCEPT else "review", error=None)
+        log.info("ready: %s – %s from %s (%.2f)", meta["artist"], meta["title"], cand["source"], score)
+
+    def _metadata(self, want: dict, cand: dict) -> dict:
+        """Apple's details are the cleanest when the link came from Apple Music; otherwise the
+        downloaded source's own details, filling gaps from the shared item."""
+        primary, other = (want, cand) if want.get("source") == "apple" else (cand, want)
+        if want.get("query"):
+            primary, other = cand, {}
+        meta = {k: primary.get(k) or other.get(k) for k in ("title", "artist", "album", "track_no", "year", "duration")}
+        meta["title"] = meta["title"] or "Untitled"
+        meta["artist"] = meta["artist"] or "Unknown Artist"
+        return meta
+
+    def _netease_twin(self, meta: dict) -> str | None:
+        """The same song on NetEase, for its lyrics (often the best for Chinese songs)."""
+        if not self.netease.enabled:
+            return None
+        try:
+            cand, sc = match.best(meta, self.netease.search(f"{meta['title']} {meta['artist'].split(' / ')[0]}", 5))
+        except Unavailable:
+            return None
+        return cand["source_id"] if cand and sc >= match.AUTO_ACCEPT else None
+
+    # ---- edits ------------------------------------------------------------------------------
+    def replace(self, tid: str, source: str, source_id: str) -> None:
+        """Download a different version, chosen in the app (pinned to that source)."""
+        cand = self.netease.details(source_id) if source == "netease" else self.youtube.details(source_id, source)
+        cand["pin"] = True
+        self.db.update_track(tid, wanted=json.dumps(cand, ensure_ascii=False), status="queued", error=None)
+        self.queue_track(tid)
+
+    def retry(self, tid: str) -> None:
+        self.db.update_track(tid, status="queued", error=None)
+        self.queue_track(tid)
+
+    def retag(self, tid: str) -> None:
+        row = self.db.track(tid)
+        if not row or not row["original_path"] or not Path(row["original_path"]).is_file():
+            return
+        cover = (self.cfg.art_dir / row["artwork"]).read_bytes() if row["artwork"] and (self.cfg.art_dir / row["artwork"]).is_file() else None
+        files.tag(Path(row["original_path"]), dict(row), cover, row["lyrics"])
+
+    def delete(self, tid: str, delete_files: bool) -> None:
+        row = self.db.track(tid)
+        if not row:
+            return
+        self.db.delete_track(tid)
+        if delete_files:
+            for p in (row["phone_path"], row["original_path"]):
+                if p:
+                    Path(p).unlink(missing_ok=True)
+
+    def search(self, query: str, limit: int = 6) -> dict[str, list[dict]]:
+        out: dict[str, list[dict]] = {}
+
+        def one(source: str) -> None:
+            try:
+                out[source] = (self.netease.search(query, limit) if source == "netease"
+                               else self.youtube.search(query, source, limit))
+            except Exception as e:  # noqa: BLE001
+                log.warning("search %s: %s", source, e)
+                out[source] = []
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            list(ex.map(one, [s for s in self.source_order() if self.enabled(s)]))
+        return out
+
+    def disk_cleanup(self) -> None:
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+        self.tmp_dir.mkdir(parents=True, exist_ok=True)

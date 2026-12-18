@@ -1,0 +1,256 @@
+"""HTTP API for the iPhone app. Every /v1 route needs `Authorization: Bearer <MUSICHUB_TOKEN>`."""
+from __future__ import annotations
+
+import hmac
+import logging
+from pathlib import Path
+
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, PlainTextResponse
+from pydantic import BaseModel
+
+from . import config
+from .db import Database, track_json
+from .hub import Hub
+from .sources import Unavailable
+
+MEDIA_TYPES = {"m4a": "audio/mp4", "mp3": "audio/mpeg", "flac": "audio/flac", "opus": "audio/ogg",
+               "ogg": "audio/ogg", "webm": "audio/webm"}
+
+
+class ShareIn(BaseModel):
+    url: str | None = None
+    text: str | None = None
+    playlist_id: str | None = None
+    new_playlist: bool | None = None     # a shared playlist/album becomes a playlist (default yes)
+
+
+class AddIn(BaseModel):
+    source: str
+    source_id: str
+    playlist_id: str | None = None
+
+
+class TrackEdit(BaseModel):
+    title: str | None = None
+    artist: str | None = None
+    album: str | None = None
+    accept: bool | None = None           # "this match is right": review -> ready
+
+
+class PlaylistIn(BaseModel):
+    name: str | None = None
+    track_ids: list[str] | None = None
+
+
+class SettingsIn(BaseModel):
+    source_order: list[str] | None = None
+
+
+def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> FastAPI:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    cfg = cfg or config.load()
+    if not cfg.token or len(cfg.token) < 16:
+        raise SystemExit("MUSICHUB_TOKEN must be set (at least 16 characters)")
+    db = hub.db if hub else Database(cfg.db_path)
+    hub = hub or Hub(cfg, db)
+    app = FastAPI(title="MusicHub", version=cfg.version, docs_url=None, redoc_url=None)
+    app.state.hub = hub
+
+    def auth(request: Request) -> None:
+        given = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+        if not hmac.compare_digest(given.encode(), cfg.token.encode()):
+            raise HTTPException(401, "wrong or missing token")
+
+    def track_or_404(tid: str):
+        row = db.track(tid)
+        if not row:
+            raise HTTPException(404, "no such song")
+        return row
+
+    @app.get("/health")
+    def health():
+        return {"ok": True, "version": cfg.version}
+
+    v1 = Depends(auth)
+
+    # ---- sharing ------------------------------------------------------------------------
+    @app.post("/v1/share", dependencies=[v1])
+    def share(body: ShareIn):
+        if not (body.url or body.text):
+            raise HTTPException(400, "send a url or text")
+        jid = hub.share(body.url, body.text, body.playlist_id, body.new_playlist)
+        return job_json(db.job(jid))
+
+    @app.post("/v1/add", dependencies=[v1])
+    def add(body: AddIn):
+        """Add a search result (from /v1/search), pinned to that source."""
+        try:
+            cand = (hub.netease.details(body.source_id) if body.source == "netease"
+                    else hub.youtube.details(body.source_id, body.source))
+        except Unavailable as e:
+            raise HTTPException(404, str(e))
+        cand["pin"] = True
+        existing = db.find_existing(cand)
+        tid = existing["id"] if existing else db.add_track(cand, None)
+        if body.playlist_id and db.playlist(body.playlist_id):
+            db.append_to_playlist(body.playlist_id, tid)
+        if not existing:
+            hub.queue_track(tid)
+        return track_json(db.track(tid))
+
+    @app.get("/v1/jobs", dependencies=[v1])
+    def jobs(limit: int = 30):
+        return [job_json(j) for j in db.q("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,))]
+
+    @app.get("/v1/jobs/{jid}", dependencies=[v1])
+    def job(jid: str):
+        row = db.job(jid)
+        if not row:
+            raise HTTPException(404, "no such job")
+        return job_json(row)
+
+    @app.get("/v1/search", dependencies=[v1])
+    def search(q: str = Query(min_length=1, max_length=200)):
+        return hub.search(q)
+
+    # ---- library ------------------------------------------------------------------------
+    @app.get("/v1/library", dependencies=[v1])
+    def library(since: int = 0):
+        return db.changes(since)
+
+    @app.get("/v1/tracks/{tid}/audio", dependencies=[v1])
+    def audio(tid: str):
+        row = track_or_404(tid)
+        path = Path(row["phone_path"] or "")
+        if not path.is_file():
+            raise HTTPException(409, "not downloaded yet")
+        ext = path.suffix.lstrip(".").lower()
+        return FileResponse(path, media_type=MEDIA_TYPES.get(ext, "application/octet-stream"),
+                            filename=f"{tid}.{ext}")
+
+    @app.get("/v1/artwork/{name}", dependencies=[v1])
+    def artwork(name: str):
+        path = cfg.art_dir / Path(name).name
+        if not path.is_file():
+            raise HTTPException(404, "no such picture")
+        return FileResponse(path, headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
+    @app.get("/v1/tracks/{tid}/lyrics", dependencies=[v1], response_class=PlainTextResponse)
+    def track_lyrics(tid: str):
+        return track_or_404(tid)["lyrics"] or ""
+
+    @app.patch("/v1/tracks/{tid}", dependencies=[v1])
+    def edit_track(tid: str, body: TrackEdit):
+        track_or_404(tid)
+        fields = {k: v.strip() for k, v in body.model_dump().items() if k != "accept" and isinstance(v, str)}
+        if body.accept:
+            fields["status"] = "ready"
+        if fields:
+            db.update_track(tid, **fields)
+        if {"title", "artist", "album"} & fields.keys():
+            hub.pool.submit(hub._safe, hub.retag, tid)
+        return track_json(db.track(tid))
+
+    @app.post("/v1/tracks/{tid}/retry", dependencies=[v1])
+    def retry(tid: str):
+        track_or_404(tid)
+        hub.retry(tid)
+        return track_json(db.track(tid))
+
+    @app.post("/v1/tracks/{tid}/replace", dependencies=[v1])
+    def replace(tid: str, body: AddIn):
+        track_or_404(tid)
+        try:
+            hub.replace(tid, body.source, body.source_id)
+        except Unavailable as e:
+            raise HTTPException(404, str(e))
+        return track_json(db.track(tid))
+
+    @app.get("/v1/tracks/{tid}/candidates", dependencies=[v1])
+    def candidates(tid: str):
+        row = track_or_404(tid)
+        return hub.search(f"{row['title']} {row['artist'].split(' / ')[0]}".strip())
+
+    @app.delete("/v1/tracks/{tid}", dependencies=[v1])
+    def delete_track(tid: str, delete_files: bool = True):
+        track_or_404(tid)
+        hub.delete(tid, delete_files)
+        return {"ok": True}
+
+    # ---- playlists ----------------------------------------------------------------------
+    @app.post("/v1/playlists", dependencies=[v1])
+    def new_playlist(body: PlaylistIn):
+        pid = db.add_playlist((body.name or "New Playlist").strip()[:200])
+        if body.track_ids:
+            db.set_playlist_tracks(pid, [t for t in body.track_ids if db.track(t)])
+        return {"id": pid}
+
+    @app.get("/v1/playlists", dependencies=[v1])
+    def playlists():
+        return [{"id": p["id"], "name": p["name"], "count": len(db.playlist_track_ids(p["id"]))}
+                for p in db.q("SELECT * FROM playlists WHERE deleted = 0 ORDER BY name COLLATE NOCASE")]
+
+    @app.patch("/v1/playlists/{pid}", dependencies=[v1])
+    def edit_playlist(pid: str, body: PlaylistIn):
+        if not db.playlist(pid):
+            raise HTTPException(404, "no such playlist")
+        if body.name is not None:
+            db.touch_playlist(pid, name=body.name.strip()[:200] or "Playlist")
+        if body.track_ids is not None:
+            db.set_playlist_tracks(pid, [t for t in body.track_ids if db.track(t)])
+        return {"ok": True}
+
+    @app.delete("/v1/playlists/{pid}", dependencies=[v1])
+    def delete_playlist(pid: str):
+        if not db.playlist(pid):
+            raise HTTPException(404, "no such playlist")
+        db.delete_playlist(pid)
+        return {"ok": True}
+
+    # ---- accounts and settings ----------------------------------------------------------
+    @app.get("/v1/status", dependencies=[v1])
+    def status():
+        counts = {r[0]: r[1] for r in db.q("SELECT status, COUNT(*) FROM tracks WHERE deleted = 0 GROUP BY status")}
+        return {"version": cfg.version, "source_order": hub.source_order(), "tracks": counts,
+                "netease": hub.netease.account(),
+                "youtube": {"cookies": cfg.youtube_cookies.is_file(), "pot_provider": bool(cfg.pot_provider)}}
+
+    @app.put("/v1/settings", dependencies=[v1])
+    def settings(body: SettingsIn):
+        if body.source_order is not None:
+            order = [s for s in body.source_order if s in config.SOURCES]
+            if not order:
+                raise HTTPException(400, "pick at least one of " + ", ".join(config.SOURCES))
+            db.set_setting("source_order", order)
+        return {"source_order": hub.source_order()}
+
+    @app.post("/v1/netease/qr", dependencies=[v1])
+    def netease_qr():
+        try:
+            return hub.netease.qr_start()
+        except Unavailable as e:
+            raise HTTPException(503, str(e))
+
+    @app.get("/v1/netease/qr/{key}", dependencies=[v1])
+    def netease_qr_check(key: str):
+        try:
+            return hub.netease.qr_check(key)
+        except Unavailable as e:
+            raise HTTPException(503, str(e))
+
+    @app.put("/v1/youtube/cookies", dependencies=[v1])
+    def youtube_cookies(text: str = Body(media_type="text/plain")):
+        if "# Netscape HTTP Cookie File" not in text[:200] and "\t" not in text:
+            raise HTTPException(400, "send a cookies.txt file (Netscape format)")
+        cfg.youtube_cookies.parent.mkdir(parents=True, exist_ok=True)
+        cfg.youtube_cookies.write_text(text)
+        cfg.youtube_cookies.chmod(0o600)
+        return {"ok": True}
+
+    return app
+
+
+def job_json(row) -> dict:
+    return {k: row[k] for k in ("id", "url", "text", "playlist_id", "status", "message", "title", "total",
+                                "created_at", "updated_at")}

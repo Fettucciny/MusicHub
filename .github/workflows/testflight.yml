@@ -1,0 +1,120 @@
+name: TestFlight
+
+# Every push to main that changes the app: signed build, uploaded to TestFlight. The phone then
+# installs it automatically (TestFlight → MusicHub → Automatic Updates).
+# Signing material is in repository secrets (never in this public repo):
+#   DIST_P12_BASE64, DIST_P12_PASSWORD   Apple Distribution certificate (shared with the other apps)
+#   APPSTORE_PROFILE_BASE64              "MusicHub App Store" provisioning profile (the app)
+#   APPSTORE_SHARE_PROFILE_BASE64        "MusicHub Share App Store" profile (the share extension)
+#   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8  App Store Connect API key (upload)
+# Pull requests never run this (forks get no secrets): see build.yml.
+
+on:
+  push:
+    branches: [main]
+    paths: [MusicHub/**, MusicHubShare/**, Shared/**, project.yml, .github/workflows/testflight.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    runs-on: xcode-27   # GitHub image with Xcode 27 (iOS 27 SDK)
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+
+      - name: Generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Install signing certificate, profiles and API key
+        env:
+          P12: ${{ secrets.DIST_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.DIST_P12_PASSWORD }}
+          PROFILE: ${{ secrets.APPSTORE_PROFILE_BASE64 }}
+          SHARE_PROFILE: ${{ secrets.APPSTORE_SHARE_PROFILE_BASE64 }}
+          ASC_KEY: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+        run: |
+          KEYCHAIN=$RUNNER_TEMP/signing.keychain-db
+          KC_PASS=$(uuidgen)
+          security create-keychain -p "$KC_PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KC_PASS" "$KEYCHAIN"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security import "$RUNNER_TEMP/dist.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KC_PASS" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/dist.p12"
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          install_profile() {   # $1 = base64 profile, $2 = env var for its UUID
+            echo "$1" | base64 --decode > "$RUNNER_TEMP/profile.mobileprovision"
+            UUID=$(security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" | plutil -extract UUID raw -)
+            cp "$RUNNER_TEMP/profile.mobileprovision" ~/Library/MobileDevice/Provisioning\ Profiles/$UUID.mobileprovision
+            echo "$2=$UUID" >> "$GITHUB_ENV"
+          }
+          install_profile "$PROFILE" PROFILE_UUID
+          install_profile "$SHARE_PROFILE" SHARE_PROFILE_UUID
+          mkdir -p ~/private_keys
+          echo "$ASC_KEY" > ~/private_keys/AuthKey_${ASC_KEY_ID}.p8
+
+      - name: Archive
+        run: |
+          set -o pipefail
+          BUILD=$((GITHUB_RUN_NUMBER + 1))
+          echo "BUILD=$BUILD" >> "$GITHUB_ENV"
+          xcodebuild archive \
+            -project MusicHub.xcodeproj -scheme MusicHub -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath build/MusicHub.xcarchive \
+            DEVELOPMENT_TEAM=743LM73KKN \
+            MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=$BUILD \
+            | tee archive.log | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" || true
+          test -d build/MusicHub.xcarchive || { grep -E "error:" archive.log | sort -u | head -40; exit 1; }
+
+      - name: Upload to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          cat > ExportOptions.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>743LM73KKN</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>provisioningProfiles</key><dict>
+              <key>com.fettucciny.musichub</key><string>${PROFILE_UUID}</string>
+              <key>com.fettucciny.musichub.share</key><string>${SHARE_PROFILE_UUID}</string>
+            </dict>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath build/MusicHub.xcarchive \
+            -exportOptionsPlist ExportOptions.plist -exportPath build/export \
+            -authenticationKeyPath ~/private_keys/AuthKey_${ASC_KEY_ID}.p8 \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            -allowProvisioningUpdates
+          echo "::notice::Uploaded MusicHub 1.0 ($BUILD) to TestFlight"
+
+      - name: Clean up
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -rf ~/private_keys

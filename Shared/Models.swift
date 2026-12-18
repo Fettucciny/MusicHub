@@ -1,0 +1,133 @@
+import Foundation
+
+/// What the server sends (see server/README.md). Field names are snake_case on the wire.
+struct Track: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    var title: String
+    var artist: String
+    var album: String
+    var albumArtist: String?
+    var trackNo: Int?
+    var year: Int?
+    var duration: Double?
+    var source: String?
+    var sourceId: String?
+    var codec: String?
+    var bitrate: Int?
+    var sampleRate: Int?
+    var phoneSize: Int?
+    var phoneCodec: String?
+    var artwork: String?
+    var status: String
+    var error: String?
+    var matchScore: Double?
+    var originUrl: String?
+    var addedAt: Double
+    var updatedAt: Double
+    var hasLyrics: Bool?
+
+    var isPlayable: Bool { status == "ready" || status == "review" }
+    var isWorking: Bool { ["queued", "matching", "downloading"].contains(status) }
+    var displayArtist: String { artist.isEmpty ? "Unknown Artist" : artist }
+    var displayAlbum: String { album.isEmpty ? "Singles" : album }
+    /// File extension of the phone copy.
+    var fileExtension: String { phoneCodec == "mp3" ? "mp3" : "m4a" }
+
+    var qualityLabel: String {
+        var parts: [String] = []
+        if let codec { parts.append(codec == "flac" ? "Lossless" : codec.uppercased()) }
+        if let sampleRate, codec == "flac" { parts.append(String(format: "%.1f kHz", Double(sampleRate) / 1000)) }
+        else if let bitrate { parts.append("\(bitrate / 1000) kbps") }
+        if let source { parts.append(Source.name(source)) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+struct Playlist: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    var name: String
+    var originUrl: String?
+    var createdAt: Double
+    var trackIds: [String]
+}
+
+struct LibraryDelta: Codable, Sendable {
+    let rev: Int
+    let tracks: [Track]
+    let deletedTracks: [String]
+    let playlists: [Playlist]
+    let deletedPlaylists: [String]
+}
+
+struct Job: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    var url: String?
+    var text: String?
+    var playlistId: String?
+    var status: String
+    var message: String?
+    var title: String?
+    var total: Int
+    var createdAt: Double
+    var updatedAt: Double
+}
+
+struct PlaylistSummary: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    var name: String
+    var count: Int
+}
+
+struct Candidate: Codable, Identifiable, Hashable, Sendable {
+    var id: String { "\(source):\(sourceId ?? "")" }
+    let source: String
+    let sourceId: String?
+    let title: String
+    let artist: String
+    let album: String?
+    let duration: Double?
+    let artworkUrl: String?
+}
+
+struct ServerStatus: Codable, Sendable {
+    struct NetEase: Codable, Sendable {
+        var configured: Bool
+        var loggedIn: Bool
+        var nickname: String?
+        var vip: Bool?
+        var error: String?
+    }
+    struct YouTube: Codable, Sendable {
+        var cookies: Bool
+        var potProvider: Bool
+    }
+    var version: String
+    var sourceOrder: [String]
+    var tracks: [String: Int]
+    var netease: NetEase
+    var youtube: YouTube
+}
+
+struct QRLogin: Codable, Sendable {
+    var key: String
+    var qrImage: String?
+    var qrUrl: String?
+}
+
+struct QRCheck: Codable, Sendable {
+    var status: String
+    var nickname: String?
+}
+
+enum Source {
+    static let all = ["netease", "ytmusic", "youtube"]
+    static func name(_ id: String) -> String {
+        switch id {
+        case "netease": "NetEase"
+        case "ytmusic": "YouTube Music"
+        case "youtube": "YouTube"
+        case "apple": "Apple Music"
+        default: id
+        }
+    }
+}

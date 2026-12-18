@@ -1,0 +1,6 @@
+.venv
+data
+music
+tests
+__pycache__
+.pytest_cache

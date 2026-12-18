@@ -1,0 +1,57 @@
+from musichub_server import links, match
+
+
+def test_youtube_links():
+    assert links.parse("https://youtu.be/abc123?si=x") == links.Link("youtube", "song", "abc123", "https://youtu.be/abc123?si=x")
+    l = links.parse("https://music.youtube.com/watch?v=XYZ&list=RDAMVM")
+    assert (l.source, l.kind, l.id) == ("ytmusic", "song", "XYZ")
+    l = links.parse("https://www.youtube.com/playlist?list=PL123")
+    assert (l.source, l.kind, l.id) == ("youtube", "playlist", "PL123")
+    l = links.parse("https://youtube.com/shorts/SHORT1")
+    assert (l.kind, l.id) == ("song", "SHORT1")
+
+
+def test_netease_links():
+    l = links.parse("分享周杰伦的单曲《晴天》: https://music.163.com/song?id=186016&userid=1 (来自@网易云音乐)")
+    assert (l.source, l.kind, l.id) == ("netease", "song", "186016")
+    l = links.parse("https://music.163.com/#/playlist?id=24381616")
+    assert (l.kind, l.id) == ("playlist", "24381616")
+    l = links.parse("https://y.music.163.com/m/song?id=33894312&uct2=x")
+    assert (l.kind, l.id) == ("song", "33894312")
+    l = links.parse("分享单曲: https://163cn.tv/zA1b2C (来自@网易云音乐)")
+    assert (l.source, l.kind) == ("netease", "short")
+
+
+def test_apple_links():
+    l = links.parse("https://music.apple.com/us/album/bohemian-rhapsody/1440650428?i=1440650711")
+    assert (l.source, l.kind, l.id) == ("apple", "song", "1440650711")
+    l = links.parse("https://music.apple.com/us/album/a-night-at-the-opera/1440650428")
+    assert (l.kind, l.id) == ("album", "1440650428")
+    l = links.parse("https://music.apple.com/us/playlist/todays-hits/pl.f4d106fed2bd41149aaacabb233eb5eb")
+    assert (l.kind, l.id) == ("playlist", "pl.f4d106fed2bd41149aaacabb233eb5eb")
+
+
+def test_text_and_unknown():
+    assert links.parse("晴天 周杰伦") == links.Link("text", "query", "晴天 周杰伦")
+    assert links.parse("https://example.com/x") is None
+    assert links.parse("   ") is None
+
+
+def test_match_prefers_studio_version():
+    want = {"title": "晴天", "artist": "周杰伦", "duration": 269}
+    studio = {"title": "晴天", "artist": "周杰伦", "duration": 269}
+    live = {"title": "晴天 (Live)", "artist": "周杰伦", "duration": 300}
+    other = {"title": "晴天", "artist": "某翻唱", "duration": 240}
+    best, score = match.best(want, [live, other, studio])
+    assert best is studio and score >= match.AUTO_ACCEPT
+    assert match.score(want, live) < score and match.score(want, other) < score
+
+
+def test_match_query_and_video_titles():
+    assert match.score({"query": "晴天 周杰伦", "title": "晴天 周杰伦"}, {"title": "晴天", "artist": "周杰伦"}) >= match.AUTO_ACCEPT
+    assert match.split_video_title("Queen – Bohemian Rhapsody (Official Video Remastered)") == ("Bohemian Rhapsody", "Queen")
+    t, a = match.split_video_title("周杰伦 Jay Chou【晴天 Sunny Day】Official MV")
+    assert t == "晴天 Sunny Day" and a.startswith("周杰伦")
+    assert match.split_video_title("Some Song", "Artist - Topic") == ("Some Song", "Artist")
+    assert match.score({"title": "Bohemian Rhapsody", "artist": "Queen"},
+                       {"title": "Bohemian Rhapsody (Remastered 2011)", "artist": "Queen"}) >= match.REVIEW
