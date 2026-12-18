@@ -210,6 +210,15 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
         """30 s of a search result (from /v1/tracks/{id}/candidates)."""
         return clip_response(lambda: hub.clip_of(source, source_id, start))
 
+    @app.post("/v1/tracks/{tid}/lyrics/align", dependencies=[v1])
+    def align_lyrics(tid: str):
+        """Time the song's plain lyrics from the song itself (align.py), in the background: the
+        track's lyrics change when it's done (a minute or two)."""
+        row = track_or_404(tid)
+        if not row["lyrics"]:
+            raise HTTPException(404, "this song has no lyrics to time")
+        return {"queued": hub.queue_align(tid)}
+
     @app.get("/v1/listen/{source}/{source_id}", dependencies=[v1])
     def listen(source: str, source_id: str):
         """A whole song that isn't in the library (NetEase or YouTube), as AAC, to play from For You

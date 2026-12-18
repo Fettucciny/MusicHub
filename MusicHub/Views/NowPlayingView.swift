@@ -3,6 +3,9 @@ import UIKit
 
 struct NowPlayingView: View {
     @Environment(Player.self) private var player
+    @Environment(Library.self) private var library
+    @State private var estimated = false        // timed by MusicHub from the song, not by a lyrics site
+    @State private var timing = false           // the server is timing them now
     @State private var showLyrics = false
     @State private var showQueue = false
     @State private var lines: [LyricLine] = []
@@ -85,12 +88,27 @@ struct NowPlayingView: View {
                 .font(.title3)
                 .padding(.horizontal, 24)
                 .padding(.bottom, 12)
-                .task(id: track.id) {
-                    lines = []
-                    lyricsState = .loading
+                .task(id: "\(track.id)|\(track.updatedAt)") {
+                    // the id changes when the server's copy does (lyrics just timed, say)
+                    if lines.isEmpty { lyricsState = .loading }
                     followPausedUntil = .distantPast
-                    if let text = await Lyrics.load(track: track) { lines = Lyrics.parse(text) }
-                    lyricsState = lines.isEmpty ? .none : .loaded
+                    let text = await Lyrics.load(track: track)
+                    withAnimation(.smooth) {
+                        lines = text.map(Lyrics.parse) ?? []
+                        estimated = text?.contains("[re:MusicHub aligned]") ?? false
+                        lyricsState = lines.isEmpty ? .none : .loaded
+                    }
+                    if Lyrics.isTimed(lines) { timing = false }
+                }
+                .task(id: timing) {
+                    // while the server times the lyrics (a minute or two), look for them now and then
+                    var tries = 0
+                    while timing && tries < 20 && !Task.isCancelled {
+                        try? await Task.sleep(for: .seconds(15))
+                        await library.sync()
+                        tries += 1
+                    }
+                    timing = false
                 }
             } else {
                 ContentUnavailableView("Nothing playing", systemImage: "music.note")
@@ -143,11 +161,22 @@ struct NowPlayingView: View {
                 let now = Lyrics.current(in: lines, at: player.elapsed)
                 let timed = Lyrics.isTimed(lines)
                 VStack(alignment: .leading, spacing: 14) {
+                    if timed && estimated {
+                        Label("Timed by MusicHub from the song", systemImage: "waveform")
+                            .font(.caption2).foregroundStyle(.tertiary)
+                    }
                     if !timed && !lines.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             Label("These lyrics have no timing: they can't follow the song or seek.", systemImage: "clock.badge.xmark")
                                 .font(.caption).foregroundStyle(.secondary)
-                            Button("Look for timed lyrics") { searchLyrics() }.font(.caption)
+                            if timing {
+                                Label("MusicHub is timing these lyrics from the song. They'll follow along in a minute or two.",
+                                      systemImage: "waveform.badge.magnifyingglass")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .symbolEffect(.pulse, options: .repeating)
+                            } else {
+                                Button("Look for timed lyrics") { searchLyrics() }.font(.caption)
+                            }
                         }
                     }
                     ForEach(lines) { line in
@@ -211,6 +240,8 @@ struct NowPlayingView: View {
             guard player.current?.id == track.id else { return }
             lines = text.map(Lyrics.parse) ?? []
             lyricsState = lines.isEmpty ? .none : .loaded
+            // no timed lyrics anywhere: the server now times these from the song itself
+            if !lines.isEmpty && !Lyrics.isTimed(lines) && !track.isStream { withAnimation { timing = true } }
         }
     }
 

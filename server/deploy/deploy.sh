@@ -64,7 +64,7 @@ start() {   # start the server from image $1
     -e MUSICHUB_VERSION="$VERSION" \
     --read-only --tmpfs /tmp:size=512m \
     --cap-drop ALL --security-opt no-new-privileges \
-    --memory 1g --pids-limit 256 \
+    --memory 2g --pids-limit 256 \
     --label net.unraid.docker.webui="http://[IP]:[PORT:$PORT]/health" \
     "$1" >/dev/null
 }

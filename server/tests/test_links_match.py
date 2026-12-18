@@ -104,3 +104,21 @@ def test_sounds_like_leaves_out_the_seed():
     assert _like(_key("So Bad", "高爾宣OSN"), seed)
     assert _like(_key("Without You", "Someone"), seed)
     assert not _like(_key("離開我的依賴", "王艷薇"), seed)
+
+
+def test_lyrics_line_up_with_what_was_heard():
+    from musichub_server import align
+    lines = ["作词 : 某人", "故事的小黄花", "从出生那年就飘着", "童年的荡秋千", "随记忆一直晃到现在"]
+    # the transcript: line 2 misheard a little, line 3 not heard at all, credits never sung
+    heard = []
+    for text, start in (("故事的小黄花", 20.0), ("从出生那年就飘", 25.0), ("随记忆一直晃到现在", 40.0)):
+        heard += [(c, start + i * 0.3) for i, c in enumerate(text)]
+    times, share = align.line_times(lines, heard, 200.0)
+    assert share == 0.6
+    assert times[1] == 20.0 and times[2] == 25.0 and times[4] == 40.0
+    assert 25.0 < times[3] < 40.0                     # between its neighbours
+    assert times[0] == 17.0                           # before the first heard line
+    lrc = align.to_lrc(lines, times)
+    assert lrc.startswith(align.MARK) and "[00:20.00]故事的小黄花" in lrc
+    assert align.language("故事的小黄花从出生那年就飘着童年的荡秋千") == "zh"
+    assert align.language("きみの声が聞こえるよ ずっと待っていたよ") == "ja"

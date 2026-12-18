@@ -6,3 +6,5 @@ ytmusicapi==1.12.4
 yt-dlp[default]==2026.12.12  # update often: YouTube changes break older versions
 bgutil-ytdlp-pot-provider==2.0.2
 mutagen==1.48.1
+faster-whisper==1.2.1          # times plain lyrics from the song (align.py)
+opencc-python-reimplemented==0.1.7

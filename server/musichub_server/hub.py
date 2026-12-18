@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -13,7 +14,7 @@ from . import files, links, lyrics, match
 from .config import SOURCES, Config
 from .db import Database
 from .sources import Unavailable
-from . import clips
+from . import align, clips
 from .sources.apple import Apple, country_of
 from .sources.netease import NetEase
 from .sources.youtube import YouTube
@@ -33,10 +34,15 @@ class Hub:
         self._lock = threading.Lock()
         for d in (cfg.data_dir, cfg.music_dir, cfg.phone_dir, cfg.art_dir, self.tmp_dir):
             d.mkdir(parents=True, exist_ok=True)
+        self.start_workers = start_workers
+        # lyrics timing (align.py): one song at a time, at low priority, so it never slows the rest
+        self.align_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="musichub-align",
+                                             initializer=lambda: os.nice(10))
+        self._aligning: set[str] = set()
+        self._align_skip_file = cfg.data_dir / "align_skip.json"
         if start_workers:
             self.disk_cleanup()     # half-finished downloads from before a restart
             self.resume()
-        self.start_workers = start_workers
 
     @property
     def tmp_dir(self) -> Path:
@@ -56,6 +62,52 @@ class Hub:
             self.pool.submit(self._safe, self.run_job, row[0])
         for tid in self.db.pending_tracks():
             self.queue_track(tid)
+        skip = self._align_skipped()
+        for row in self.db.q("SELECT id, lyrics FROM tracks WHERE deleted = 0 AND status IN ('ready', 'review') "
+                             "AND lyrics IS NOT NULL AND lyrics != ''"):
+            if not lyrics.is_synced(row["lyrics"]) and row["id"] not in skip:
+                self.queue_align(row["id"])
+
+    # ---- lyrics timing ----------------------------------------------------------------------
+    def _align_skipped(self) -> set[str]:
+        """Songs whose lyrics couldn't be lined up (not tried again at every start)."""
+        try:
+            return set(json.loads(self._align_skip_file.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            return set()
+
+    def queue_align(self, tid: str) -> bool:
+        """Give the song's plain lyrics times, in the background. False: not done here."""
+        if not self.start_workers or os.environ.get("MUSICHUB_ALIGN", "1") == "0":
+            return False
+        with self._lock:
+            if tid in self._aligning:
+                return True
+            self._aligning.add(tid)
+        self.align_pool.submit(self._safe, self._align, tid)
+        return True
+
+    def _align(self, tid: str) -> None:
+        try:
+            row = self.db.track(tid)
+            text = row["lyrics"] if row else None
+            path = Path(row["original_path"]) if row and row["original_path"] else None
+            if not text or lyrics.is_synced(text) or not path or not path.is_file():
+                return
+            lrc, share = align.align(path, text, row["duration"] or 0.0, self.cfg.data_dir / "models")
+            now = self.db.track(tid)
+            if lrc and now and now["lyrics"] == text:          # unchanged meanwhile
+                self.db.update_track(tid, lyrics=lrc)
+                try:
+                    self.retag(tid)
+                except Exception:  # noqa: BLE001
+                    log.exception("retag after timing lyrics %s", tid)
+            elif not lrc:
+                skip = self._align_skipped() | {tid}
+                self._align_skip_file.write_text(json.dumps(sorted(skip)), encoding="utf-8")
+        finally:
+            with self._lock:
+                self._aligning.discard(tid)
 
     def _safe(self, fn, *args) -> None:
         try:
@@ -228,6 +280,9 @@ class Hub:
     def process_track(self, tid: str) -> None:
         try:
             self._process(tid)
+            row = self.db.track(tid)
+            if row and row["status"] in ("ready", "review") and row["lyrics"] and not lyrics.is_synced(row["lyrics"]):
+                self.queue_align(tid)
         except Exception as e:  # noqa: BLE001 (never leave a song stuck at "downloading")
             log.exception("process_track(%s) failed", tid)
             self.db.update_track(tid, status="failed", error=f"{type(e).__name__}: {e}"[:500])
@@ -348,7 +403,9 @@ class Hub:
                 self.retag(tid)
             except Exception:  # noqa: BLE001
                 log.exception("retag after lyrics %s", tid)
-            return text
+            old = text
+        if old and not lyrics.is_synced(old):
+            self.queue_align(tid)          # still no times anywhere: time them from the song
         return old
 
     # ---- edits ------------------------------------------------------------------------------
