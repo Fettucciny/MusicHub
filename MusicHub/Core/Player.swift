@@ -65,9 +65,15 @@ final class Player {
 
     // MARK: - Playing
 
-    /// Plays `tracks` from `start`. Songs not on the phone yet are skipped.
+    /// On the phone, or ready on the server (played from there until the phone has it), or a song
+    /// from For You / Search.
+    func canPlay(_ track: Track) -> Bool {
+        track.isStream || downloads.isDownloaded(track) || (track.isPlayable && (track.phoneSize ?? 0) > 0)
+    }
+
+    /// Plays `tracks` from `start`. Songs neither on the phone nor ready on the server are skipped.
     func play(_ tracks: [Track], startAt start: Track? = nil, shuffled: Bool = false) {
-        let playable = tracks.filter { $0.isStream || downloads.isDownloaded($0) }
+        let playable = tracks.filter { canPlay($0) }
         guard !playable.isEmpty else {
             errorMessage = "These songs aren't on your phone yet. They download automatically when the server has them."
             return
@@ -148,7 +154,7 @@ final class Player {
     }
 
     func playNext(_ track: Track) {
-        guard track.isStream || downloads.isDownloaded(track) else { return }
+        guard canPlay(track) else { return }
         if queue.isEmpty { play([track]); return }
         queue.insert(track, at: index + 1)
         original.append(track)
@@ -156,7 +162,7 @@ final class Player {
     }
 
     func addToQueue(_ track: Track) {
-        guard track.isStream || downloads.isDownloaded(track) else { return }
+        guard canPlay(track) else { return }
         if queue.isEmpty { play([track]); return }
         queue.append(track)
         original.append(track)
@@ -172,7 +178,7 @@ final class Player {
         let keep: (Track) -> Track? = { old in
             if old.isStream { return old }                                    // not in the library
             guard let fresh = library.tracks[old.id] else { return nil }      // deleted
-            return fresh.id == playingId || self.downloads.isDownloaded(fresh) ? fresh : nil
+            return fresh.id == playingId || self.canPlay(fresh) ? fresh : nil
         }
         queue = queue.compactMap(keep)
         original = original.compactMap(keep)
@@ -198,18 +204,15 @@ final class Player {
     }
 
     private func makeItem(for track: Track) -> AVPlayerItem? {
-        let item: AVPlayerItem
-        if let path = track.streamPath {
-            // from the server (made on the first request: a few seconds); the next song is asked
-            // for while this one plays, so it's ready in time
-            guard let api = try? API(), let req = try? api.request(path), let url = req.url else { return nil }
-            let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": req.allHTTPHeaderFields ?? [:]])
-            item = AVPlayerItem(asset: asset)
-            item.preferredForwardBufferDuration = 30
-        } else {
-            guard let url = downloads.localURL(for: track) else { return nil }
-            item = AVPlayerItem(url: url)
-        }
+        if let url = downloads.localURL(for: track) { return AVPlayerItem(url: url) }
+        // from the server: a For You / Search song (made on the first request: a few seconds; the
+        // next song is asked for while this one plays, so it's ready in time), or a library song
+        // the phone hasn't downloaded yet
+        let path = track.streamPath ?? (canPlay(track) ? "v1/tracks/\(track.id)/audio" : nil)
+        guard let path, let api = try? API(), let req = try? api.request(path), let url = req.url else { return nil }
+        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": req.allHTTPHeaderFields ?? [:]])
+        let item = AVPlayerItem(asset: asset)
+        item.preferredForwardBufferDuration = 30
         return item
     }
 
