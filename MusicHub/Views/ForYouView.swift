@@ -1,0 +1,234 @@
+import SwiftUI
+
+/// For You: music to discover, from what the library holds (the server builds it: NetEase's daily
+/// picks, YouTube Music's radio after songs you have, more from your artists, the hot chart), and
+/// a way back into the library. Tap a card to hear a clip; + adds it.
+struct ForYouView: View {
+    @Environment(Library.self) private var library
+    @Environment(Player.self) private var player
+    @Environment(Downloads.self) private var downloads
+    @State private var sections: [DiscoverSection] = []
+    @State private var loading = false
+    @State private var error: String?
+    @State private var clip = ClipPlayer()
+    @State private var adder = Adder()
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 28) {
+                    header
+                    if !library.songs.isEmpty { jumpBackIn }
+                    if sections.isEmpty && loading {
+                        ForEach(0..<3, id: \.self) { _ in placeholderShelf }
+                    }
+                    ForEach(Array(sections.enumerated()), id: \.element.id) { i, section in
+                        shelf(section, big: i == 0)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
+                    if let error, sections.isEmpty {
+                        ContentUnavailableView {
+                            Label("Couldn't load For You", systemImage: "wifi.exclamationmark")
+                        } description: { Text(error) } actions: {
+                            Button("Try Again") { Task { await load(refresh: true) } }
+                        }
+                    }
+                }
+                .padding(.vertical)
+                .animation(.smooth(duration: 0.45), value: sections.map(\.id))
+            }
+            .navigationTitle("For You")
+            .refreshable { await load(refresh: true) }
+            .task { if sections.isEmpty { await load(refresh: false) } }
+            .onDisappear { clip.stop() }
+            .alert("Couldn't add", isPresented: Binding(get: { adder.error != nil }, set: { if !$0 { adder.error = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(adder.error ?? "") }
+        }
+    }
+
+    // MARK: - Parts
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(greeting).font(.title2.bold())
+            Text("New music picked from what you listen to. Tap to hear a clip, + to add.")
+                .font(.subheadline).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal)
+    }
+
+    private var greeting: String {
+        switch Calendar.current.component(.hour, from: .now) {
+        case 5..<12: "Good morning"
+        case 12..<18: "Good afternoon"
+        default: "Good evening"
+        }
+    }
+
+    /// The songs added lately, to play straight away.
+    private var jumpBackIn: some View {
+        let recent = Array(library.songs.filter { downloads.isDownloaded($0) }.prefix(12))
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Recently added").font(.title3.bold())
+                Spacer()
+                Button {
+                    player.play(library.songs, shuffled: true)
+                } label: { Label("Shuffle all", systemImage: "shuffle") }
+                .font(.subheadline)
+            }
+            .padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 14) {
+                    ForEach(recent) { track in
+                        Button { player.play(recent, startAt: track) } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ZStack(alignment: .bottomTrailing) {
+                                    ArtworkView(name: track.artwork, size: 130, corner: 10)
+                                    if player.current?.id == track.id {
+                                        PlayingBars(playing: player.isPlaying)
+                                            .padding(6).background(.ultraThinMaterial, in: Circle()).padding(6)
+                                    }
+                                }
+                                Text(track.title).font(.footnote.weight(.medium)).lineLimit(1)
+                                Text(track.displayArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            .frame(width: 130)
+                        }
+                        .buttonStyle(PressableStyle())
+                        .scrollTransition(.interactive) { view, phase in
+                            view.scaleEffect(phase.isIdentity ? 1 : 0.92).opacity(phase.isIdentity ? 1 : 0.7)
+                        }
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(.horizontal)
+            }
+            .scrollTargetBehavior(.viewAligned)
+        }
+    }
+
+    private func shelf(_ section: DiscoverSection, big: Bool) -> some View {
+        let side: CGFloat = big ? 170 : 140
+        return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(section.title).font(.title3.bold()).lineLimit(1)
+                if let s = section.subtitle, !s.isEmpty {
+                    Text(s).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(section.songs) { song in
+                        DiscoverCard(song: song, side: side, clip: clip, adder: adder)
+                            .scrollTransition(.interactive) { view, phase in
+                                view.scaleEffect(phase.isIdentity ? 1 : 0.92).opacity(phase.isIdentity ? 1 : 0.7)
+                            }
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(.horizontal)
+            }
+            .scrollTargetBehavior(.viewAligned)
+        }
+    }
+
+    private var placeholderShelf: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            RoundedRectangle(cornerRadius: 4).fill(.quaternary).frame(width: 180, height: 18).padding(.horizontal)
+            HStack(spacing: 14) {
+                ForEach(0..<3, id: \.self) { _ in
+                    RoundedRectangle(cornerRadius: 12).fill(.quaternary).frame(width: 140, height: 140)
+                }
+            }
+            .padding(.horizontal)
+        }
+        .phaseAnimator([0.4, 1.0]) { view, phase in view.opacity(phase) } animation: { _ in .easeInOut(duration: 0.9) }
+    }
+
+    private func load(refresh: Bool) async {
+        guard let api = try? API() else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let got: [DiscoverSection] = try await api.get("v1/discover", query: refresh ? [URLQueryItem(name: "refresh", value: "true")] : [])
+            withAnimation(.smooth) { sections = got; error = nil }
+        } catch {
+            guard !(error is CancellationError) else { return }
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+/// A song to discover: its cover (tap for a clip, with a ring for the 30 seconds), names, and +.
+struct DiscoverCard: View {
+    @Environment(Player.self) private var player
+    let song: Candidate
+    let side: CGFloat
+    let clip: ClipPlayer
+    let adder: Adder
+    @State private var progress = 0.0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                guard let path = song.clipPath else { return }
+                clip.toggle(song.id, path: path, start: ClipPlayer.start(for: song.duration), pausing: player)
+            } label: {
+                ZStack {
+                    RemoteArtwork(url: song.artworkUrl, size: side, corner: 12)
+                        .shadow(color: .black.opacity(isPlaying ? 0.35 : 0.12), radius: isPlaying ? 14 : 6, y: 4)
+                    overlay
+                }
+                .scaleEffect(isPlaying ? 1.03 : 1)
+                .animation(.spring(duration: 0.4, bounce: 0.35), value: isPlaying)
+            }
+            .buttonStyle(PressableStyle())
+            .contextMenu { CandidateMenu(candidate: song, adder: adder) }
+            HStack(alignment: .top, spacing: 4) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(song.title).font(.footnote.weight(.medium)).lineLimit(1)
+                    Text(song.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                AddButton(candidate: song, adder: adder, size: .title3)
+            }
+        }
+        .frame(width: side)
+        .onChange(of: isPlaying) { _, now in
+            progress = 0
+            if now { withAnimation(.linear(duration: 30)) { progress = 1 } }
+        }
+    }
+
+    private var isPlaying: Bool { clip.playing == song.id }
+
+    @ViewBuilder private var overlay: some View {
+        if clip.loading == song.id {
+            Circle().fill(.ultraThinMaterial).frame(width: 46, height: 46)
+            ProgressView()
+        } else if isPlaying {
+            Circle().fill(.ultraThinMaterial).frame(width: 46, height: 46)
+            Circle().trim(from: 0, to: progress).stroke(Color.accentColor, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(-90)).frame(width: 46, height: 46)
+            Image(systemName: "stop.fill").foregroundStyle(.primary)
+        } else {
+            Image(systemName: "play.fill")
+                .font(.footnote).padding(9)
+                .background(.ultraThinMaterial, in: Circle())
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .padding(8)
+        }
+    }
+}
+
+/// Shrinks a little while pressed.
+struct PressableStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.95 : 1)
+            .animation(.spring(duration: 0.25, bounce: 0.3), value: configuration.isPressed)
+    }
+}

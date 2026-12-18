@@ -27,6 +27,7 @@ final class Player {
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var itemTrack: [ObjectIdentifier: String] = [:]
     @ObservationIgnored private var artworkCache: (String, MPMediaItemArtwork)?
+    @ObservationIgnored private var artworkLoading: String?
     let downloads: Downloads
 
     init(downloads: Downloads) {
@@ -293,6 +294,26 @@ final class Player {
         c.togglePlayPauseCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.togglePlay() }; return .success }
         c.nextTrackCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.next() }; return .success }
         c.previousTrackCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.previous() }; return .success }
+        // shuffle and repeat on the lock screen's and CarPlay's Now Playing
+        c.changeShuffleModeCommand.addTarget { [weak self] event in
+            guard let e = event as? MPChangeShuffleModeCommandEvent else { return .commandFailed }
+            let on = e.shuffleType != .off
+            MainActor.assumeIsolated {
+                guard let self, self.shuffle != on else { return }
+                self.toggleShuffle()
+                self.updateNowPlaying()
+            }
+            return .success
+        }
+        c.changeRepeatModeCommand.addTarget { [weak self] event in
+            guard let e = event as? MPChangeRepeatModeCommandEvent else { return .commandFailed }
+            let mode: Repeat = switch e.repeatType { case .one: .one; case .all: .all; default: .off }
+            MainActor.assumeIsolated { self?.repeatMode = mode; self?.updateNowPlaying() }
+            return .success
+        }
+        for unused in [c.skipForwardCommand, c.skipBackwardCommand, c.seekForwardCommand, c.seekBackwardCommand] {
+            unused.isEnabled = false        // show ⏮ ⏭ (songs), not ±15 s
+        }
         c.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             let t = e.positionTime
@@ -313,16 +334,37 @@ final class Player {
             MPMediaItemPropertyPlaybackDuration: duration > 0 ? duration : (track.duration ?? 0),
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+            MPNowPlayingInfoPropertyPlaybackQueueIndex: index,
+            MPNowPlayingInfoPropertyPlaybackQueueCount: queue.count,
+            MPNowPlayingInfoPropertyExternalContentIdentifier: track.id,
         ]
+        if let year = track.year { info[MPMediaItemPropertyReleaseDate] = DateComponents(calendar: .current, year: year).date }
         if let name = track.artwork {
             if artworkCache?.0 == name {
                 info[MPMediaItemPropertyArtwork] = artworkCache?.1
-            } else if let image = ArtworkStore.shared.cachedImage(name) {
-                let art = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            } else if let image = ArtworkStore.shared.fullImage(name) ?? ArtworkStore.shared.cachedImage(name) {
+                // the lock screen, CarPlay and AirPlay each ask for their own size: hand each a sharp copy
+                let art = MPMediaItemArtwork(boundsSize: image.size) { size in
+                    guard size.width > 0, size.width < image.size.width else { return image }
+                    return UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+                }
                 artworkCache = (name, art)
                 info[MPMediaItemPropertyArtwork] = art
+            } else if artworkLoading != name {
+                // not on the phone yet: fetch it, then show it
+                artworkLoading = name
+                Task { [weak self] in
+                    _ = await ArtworkStore.shared.image(name)
+                    self?.artworkLoading = nil
+                    if self?.current?.artwork == name { self?.updateNowPlaying() }
+                }
             }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        let c = MPRemoteCommandCenter.shared()
+        c.changeShuffleModeCommand.currentShuffleType = shuffle ? .items : .off
+        c.changeRepeatModeCommand.currentRepeatType = switch repeatMode { case .one: .one; case .all: .all; case .off: .off }
     }
 }

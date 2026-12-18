@@ -135,6 +135,9 @@ struct SongRow: View {
                     Text(track.displayArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
+                if player.current?.id == track.id {
+                    PlayingBars(playing: player.isPlaying).transition(.scale.combined(with: .opacity))
+                }
                 statusIcon
             }
         }

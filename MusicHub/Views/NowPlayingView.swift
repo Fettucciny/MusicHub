@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct NowPlayingView: View {
     @Environment(Player.self) private var player
@@ -11,19 +12,33 @@ struct NowPlayingView: View {
 
     enum LyricsState { case loading, loaded, none, searching }
     @State private var scrubbing: Double?
+    @State private var skips = (back: 0, forward: 0)            // bounces the skip buttons
 
     var body: some View {
         VStack(spacing: 20) {
             Capsule().fill(.secondary.opacity(0.4)).frame(width: 40, height: 5).padding(.top, 8)
             if let track = player.current {
                 Group {
-                    if showLyrics { lyricsView } else if showQueue { queueView } else {
+                    if showLyrics {
+                        lyricsView.transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    } else if showQueue {
+                        queueView.transition(.opacity.combined(with: .move(edge: .bottom)))
+                    } else {
+                        // big while playing, sinks back when paused, slides on a song change
                         ArtworkView(name: track.artwork, size: 320, corner: 16)
-                            .shadow(radius: 20, y: 10)
+                            .shadow(color: .black.opacity(player.isPlaying ? 0.45 : 0.2), radius: player.isPlaying ? 28 : 10, y: 12)
+                            .scaleEffect(player.isPlaying ? 1 : 0.84)
+                            .animation(.spring(duration: 0.5, bounce: 0.35), value: player.isPlaying)
+                            .id(track.id)
+                            .transition(.asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity),
+                                                    removal: .move(edge: .leading).combined(with: .opacity)))
                             .frame(maxHeight: .infinity)
                     }
                 }
                 .frame(maxHeight: .infinity)
+                .animation(.smooth(duration: 0.35), value: showLyrics)
+                .animation(.smooth(duration: 0.35), value: showQueue)
+                .animation(.spring(duration: 0.45), value: track.id)
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(track.title).font(.title2.bold()).lineLimit(2)
@@ -31,24 +46,29 @@ struct NowPlayingView: View {
                     Text(track.qualityLabel).font(.caption).foregroundStyle(.tertiary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .id("names" + track.id)
+                .transition(.opacity.combined(with: .offset(y: 6)))
+                .animation(.smooth, value: track.id)
 
                 scrubber
                 controls
                 HStack {
-                    Button { showLyrics.toggle(); showQueue = false } label: {
+                    Button { withAnimation { showLyrics.toggle(); showQueue = false } } label: {
                         Image(systemName: "quote.bubble").symbolVariant(showLyrics ? .fill : .none)
                     }
                     Spacer()
                     Button { player.toggleShuffle() } label: {
                         Image(systemName: "shuffle").foregroundStyle(player.shuffle ? Color.accentColor : .secondary)
+                            .symbolEffect(.bounce, value: player.shuffle)
                     }
                     Spacer()
                     Button { cycleRepeat() } label: {
                         Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
+                            .contentTransition(.symbolEffect(.replace))
                             .foregroundStyle(player.repeatMode == .off ? .secondary : Color.accentColor)
                     }
                     Spacer()
-                    Button { showQueue.toggle(); showLyrics = false } label: {
+                    Button { withAnimation { showQueue.toggle(); showLyrics = false } } label: {
                         Image(systemName: "list.bullet").symbolVariant(showQueue ? .circle.fill : .none)
                     }
                 }
@@ -67,6 +87,8 @@ struct NowPlayingView: View {
             }
         }
         .padding(.horizontal, 24)
+        .background { NowPlayingBackground(name: player.current?.artwork) }
+        .environment(\.colorScheme, .dark)
         .presentationDragIndicator(.hidden)
     }
 
@@ -77,10 +99,11 @@ struct NowPlayingView: View {
                 if !editing, let s = scrubbing { player.seek(to: s); scrubbing = nil }
             }
             HStack {
-                Text(time(scrubbing ?? player.elapsed))
+                Text(time(scrubbing ?? player.elapsed)).contentTransition(.numericText())
                 Spacer()
-                Text("-" + time(max(0, player.duration - (scrubbing ?? player.elapsed))))
+                Text("-" + time(max(0, player.duration - (scrubbing ?? player.elapsed)))).contentTransition(.numericText())
             }
+            .animation(.default, value: Int(scrubbing ?? player.elapsed))
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
         }
@@ -88,13 +111,20 @@ struct NowPlayingView: View {
 
     private var controls: some View {
         HStack(spacing: 48) {
-            Button { player.previous() } label: { Image(systemName: "backward.fill").font(.title) }
+            Button { skips.back += 1; player.previous() } label: {
+                Image(systemName: "backward.fill").font(.title).symbolEffect(.bounce.down, value: skips.back)
+            }
             Button { player.togglePlay() } label: {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 44))
+                    .contentTransition(.symbolEffect(.replace.downUp))
+                    .frame(width: 60, height: 60)
             }
-            Button { player.next() } label: { Image(systemName: "forward.fill").font(.title) }
+            Button { skips.forward += 1; player.next() } label: {
+                Image(systemName: "forward.fill").font(.title).symbolEffect(.bounce.down, value: skips.forward)
+            }
         }
         .buttonStyle(.plain)
+        .sensoryFeedback(.impact(weight: .light), trigger: player.isPlaying)
     }
 
     private var lyricsView: some View {
@@ -185,13 +215,15 @@ struct NowPlayingView: View {
                             Text(track.displayArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                         Spacer()
-                        if i == player.index { Image(systemName: "speaker.wave.2.fill").foregroundStyle(Color.accentColor) }
+                        if i == player.index { PlayingBars(playing: player.isPlaying) }
                     }
                 }
                 .buttonStyle(.plain)
+                .listRowBackground(i == player.index ? Color.white.opacity(0.08) : Color.clear)
             }
         }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
     }
 
     private func cycleRepeat() {
@@ -203,5 +235,33 @@ struct NowPlayingView: View {
         guard seconds.isFinite else { return "0:00" }
         let s = Int(seconds.rounded())
         return String(format: "%d:%02d", s / 60, s % 60)
+    }
+}
+
+/// The cover, blurred and darkened, filling the screen behind Now Playing; it cross-fades between songs.
+struct NowPlayingBackground: View {
+    let name: String?
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+                    .blur(radius: 70, opaque: true)
+                    .saturation(1.4)
+                    .scaleEffect(1.3)
+                    .transition(.opacity)
+                    .id(name)
+            }
+            LinearGradient(colors: [.black.opacity(0.15), .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
+        }
+        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.8), value: name)
+        .task(id: name) {
+            guard let name else { image = nil; return }
+            image = ArtworkStore.shared.cachedImage(name)
+            if image == nil { image = await ArtworkStore.shared.image(name) }
+        }
     }
 }

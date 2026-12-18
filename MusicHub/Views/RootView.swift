@@ -34,13 +34,15 @@ struct RootView: View {
 
     private var tabs: some View {
         TabView {
+            Tab("For You", systemImage: "sparkles") { ForYouView() }
             Tab("Library", systemImage: "music.note.house") { LibraryView() }
-            Tab("Add", systemImage: "plus.magnifyingglass") { AddView() }
             Tab("Activity", systemImage: "arrow.down.circle") { ActivityView() }
                 .badge(library.needsAttention.count)
             Tab("Settings", systemImage: "gear") { SettingsView() }
+            Tab("Search", systemImage: "magnifyingglass", role: .search) { SearchView() }
         }
         .modifier(MiniPlayerPlacement(visible: player.current != nil) { showPlayer = true })
+        .animation(.spring(duration: 0.4), value: player.current != nil)
         .sheet(isPresented: $showPlayer) { NowPlayingView() }
     }
 }
@@ -74,29 +76,37 @@ struct MiniPlayer: View {
         if let track = player.current, compact {
             HStack(spacing: 10) {
                 ArtworkView(name: track.artwork, size: 30, corner: 5)
+                    .id(track.id).transition(.scale(scale: 0.6).combined(with: .opacity))
                 VStack(alignment: .leading, spacing: 0) {
                     Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                     Text(track.displayArtist).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
+                .id("names" + track.id).transition(.push(from: .bottom))
                 Spacer()
-                Button { player.togglePlay() } label: { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill") }
+                Button { player.togglePlay() } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").contentTransition(.symbolEffect(.replace))
+                }
                     .buttonStyle(.plain).frame(width: 32, height: 32)
                 Button { player.next() } label: { Image(systemName: "forward.fill") }
                     .buttonStyle(.plain).frame(width: 32, height: 32)
             }
             .padding(.horizontal, 12)
             .contentShape(Rectangle())
+            .animation(.snappy, value: track.id)
             .onTapGesture(perform: open)
         } else if let track = player.current {
             HStack(spacing: 12) {
                 ArtworkView(name: track.artwork, size: 42)
+                    .id(track.id).transition(.scale(scale: 0.6).combined(with: .opacity))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                     Text(track.displayArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
+                .id("names" + track.id).transition(.push(from: .bottom))
                 Spacer()
                 Button { player.togglePlay() } label: {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.title3)
+                        .contentTransition(.symbolEffect(.replace))
                 }
                 .buttonStyle(.plain)
                 .frame(width: 36, height: 36)
@@ -117,6 +127,7 @@ struct MiniPlayer: View {
             }
             .padding(.horizontal, 8)
             .contentShape(Rectangle())
+            .animation(.snappy, value: track.id)
             .onTapGesture(perform: open)
         }
     }

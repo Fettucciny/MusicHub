@@ -91,6 +91,19 @@ struct Candidate: Codable, Identifiable, Hashable, Sendable {
     let album: String?
     let duration: Double?
     let artworkUrl: String?
+    /// The library's song, when the library has it already (search results).
+    var libraryId: String? = nil
+
+    /// The server path of a 30-second clip of it.
+    var clipPath: String? { sourceId.map { "v1/clip/\(source)/\($0)" } }
+}
+
+/// A For You section: songs to discover.
+struct DiscoverSection: Codable, Identifiable, Sendable {
+    let id: String
+    let title: String
+    let subtitle: String?
+    let songs: [Candidate]
 }
 
 struct ServerStatus: Codable, Sendable {
@@ -125,6 +138,17 @@ struct QRCheck: Codable, Sendable {
 
 enum Source {
     static let all = ["netease", "ytmusic", "youtube"]
+    /// Searched by Search: the three plus Apple Music's catalog (found elsewhere when added).
+    static let searchable = ["netease", "ytmusic", "apple", "youtube"]
+    static func icon(_ id: String) -> String {
+        switch id {
+        case "netease": "cloud.fill"
+        case "ytmusic": "music.note"
+        case "youtube": "play.rectangle.fill"
+        case "apple": "apple.logo"
+        default: "music.note"
+        }
+    }
     static func name(_ id: String) -> String {
         switch id {
         case "netease": "NetEase"

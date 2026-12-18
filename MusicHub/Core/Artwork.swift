@@ -24,6 +24,11 @@ final class ArtworkStore {
         return small
     }
 
+    /// The cover at full size (for the lock screen, CarPlay and AirPlay receivers), once it's on disk.
+    func fullImage(_ name: String) -> UIImage? {
+        UIImage(contentsOfFile: Self.dir.appending(path: name).path)
+    }
+
     func image(_ name: String) async -> UIImage? {
         if let image = cachedImage(name) { return image }
         if let task = loading[name] { return await task.value }
