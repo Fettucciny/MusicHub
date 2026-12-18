@@ -104,6 +104,8 @@ struct ReviewView: View {
     @State private var loading = true
     @State private var error: String?
     @State private var clip = ClipPlayer()
+    @State private var query = ""
+    @State private var searchedFor: String?
 
     private var clipStart: Double { ClipPlayer.start(for: track.duration) }
 
@@ -144,7 +146,7 @@ struct ReviewView: View {
                 }
                 ForEach(Source.all, id: \.self) { source in
                     if let list = candidates[source], !list.isEmpty {
-                        Section("Use a version from \(Source.name(source))") {
+                        Section(searchedFor.map { "\(Source.name(source)): “\($0)”" } ?? "Use a version from \(Source.name(source))") {
                             ForEach(list) { c in
                                 HStack {
                                     Button { act { try await library.replace(track, with: c) } } label: {
@@ -167,8 +169,16 @@ struct ReviewView: View {
                     }
                 }
                 if loading { ProgressView() }
+                if !loading && candidates.values.allSatisfy(\.isEmpty) {
+                    Text(searchedFor == nil ? "No other versions found. Search for the song above, in any language."
+                                            : "Nothing found for “\(searchedFor!)”.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 if let error { Text(error).foregroundStyle(.red) }
             }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: "Search NetEase and YouTube")
+            .onSubmit(of: .search) { search() }
             .navigationTitle("Check Song")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
@@ -179,6 +189,24 @@ struct ReviewView: View {
                 }
             }
             .onDisappear { clip.stop() }
+        }
+    }
+
+    /// Search every source for the song (any name, any language), to pick the right version.
+    private func search() {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return }
+        clip.stop()
+        loading = true
+        candidates = [:]
+        Task {
+            defer { loading = false }
+            do {
+                candidates = try await API().get("v1/search", query: [URLQueryItem(name: "q", value: q)])
+                searchedFor = q
+            } catch {
+                self.error = error.localizedDescription
+            }
         }
     }
 

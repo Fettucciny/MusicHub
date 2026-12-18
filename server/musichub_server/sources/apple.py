@@ -72,6 +72,12 @@ class Apple:
                 cn, tw = by_store.get("cn", ""), by_store.get("tw", "")
                 song[field] = cn if _same_chinese(cn, tw) else _vote([v[field] for v in versions])
             song.pop("_store", None)
+            # the names other stores use (恋 / 星野源 for "Koi" by Gen Hoshino): searched too when the
+            # chosen ones find nothing sure, and kept when they're what found the song
+            pairs = {(v["title"], v["artist"]) for v in versions
+                     if v["title"] and v["artist"] and not _garbled(v["title"] + v["artist"])}
+            pairs.discard((song["title"], song["artist"]))
+            song["aliases"] = sorted([list(x) for x in pairs], key=lambda x: (x[0].casefold(), x[1].casefold()))[:4]
             found[tid] = song
         return found
 

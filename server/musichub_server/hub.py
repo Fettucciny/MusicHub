@@ -188,8 +188,23 @@ class Hub:
                  "youtube": ["ytmusic", "youtube"]}.get(src, [])
         return first + [s for s in order if s not in first]
 
-    def find(self, source: str, want: dict) -> tuple[dict | None, float]:
-        """The best candidate for `want` on `source`, and how sure we are."""
+    def find(self, source: str, want: dict, named: dict | None = None) -> tuple[dict | None, float]:
+        """The best candidate for `want` on `source`, and how sure we are. A song with other names
+        (`aliases`: what other Apple stores call it) is searched under those too when its own name
+        finds nothing sure; `named` gets the name that found it."""
+        cand, score = self._find(source, want)
+        for title, artist in want.get("aliases") or []:
+            if score >= match.AUTO_ACCEPT and (cand is None or match.same_length(want, cand)):
+                break
+            alias = {**want, "title": title, "artist": artist}
+            c, s = self._find(source, alias)
+            if c and s > score + 0.02:
+                cand, score = c, s
+                if named is not None:
+                    named.update(title=title, artist=artist)
+        return cand, score
+
+    def _find(self, source: str, want: dict) -> tuple[dict | None, float]:
         hint_src, hint_id = want.get("source"), want.get("source_id")
         if hint_id and hint_src == source:
             return (want if source != "ytmusic" else self.youtube.details(hint_id, "ytmusic")), 1.0
@@ -227,7 +242,9 @@ class Hub:
             if not self.enabled(source):
                 continue
             try:
-                c, s = self.find(source, want)
+                named: dict = {}
+                c, s = self.find(source, want, named)
+                c = {**c, "_named": named} if c and named else c
                 if c and s >= match.REVIEW and not match.same_length(want, c):
                     s = min(s, match.AUTO_ACCEPT - 0.01)      # another version (edit, remix, live)
                 if not c or s < match.REVIEW:
@@ -253,6 +270,8 @@ class Hub:
         if not got:
             self.db.update_track(tid, status="failed", error="; ".join(reasons) or "no source is set up")
             return
+        if cand.get("_named"):       # found under another store's name: that's the song's own name
+            want = {**want, **cand.pop("_named")}
         meta = self._metadata(want, cand)
         info = files.probe(got.path)
         meta["duration"] = info["duration"] or meta.get("duration")
@@ -362,6 +381,29 @@ class Hub:
                 out[source] = []
         with ThreadPoolExecutor(max_workers=3) as ex:
             list(ex.map(one, [s for s in self.source_order() if self.enabled(s)]))
+        return out
+
+    def candidates(self, tid: str) -> dict[str, list[dict]]:
+        """Other versions to offer in Check Song: searched under the song's name as it was shared,
+        and under its other names, best matches first."""
+        row = self.db.track(tid)
+        want = json.loads(row["wanted"] or "{}") if row else {}
+        names = [(want.get("title") or row["title"], want.get("artist") or row["artist"])]
+        names += [tuple(a) for a in want.get("aliases") or []][:2]
+        if (row["title"], row["artist"]) not in names:
+            names.append((row["title"], row["artist"]))
+        out: dict[str, list[dict]] = {}
+        seen: set[tuple[str, str]] = set()
+        for title, artist in names:
+            for source, found in self.search(f"{title} {(artist or '').split(' / ')[0]}".strip()).items():
+                for c in found:
+                    key = (source, c.get("source_id"))
+                    if key not in seen:
+                        seen.add(key)
+                        c["_score"] = max(match.score({**want, "title": title, "artist": artist}, c), 0)
+                        out.setdefault(source, []).append(c)
+        for source in out:
+            out[source] = sorted(out[source], key=lambda c: -c.pop("_score"))[:8]
         return out
 
     def disk_cleanup(self) -> None:

@@ -219,3 +219,16 @@ def test_clean_title():
     assert clean_title("我還年輕 我還年輕 (Livehouse)") == "我還年輕 我還年輕"
     assert clean_title("(Intro)") == "(Intro)"
     assert is_synced("[01:02.30]la") and not is_synced("la la")
+
+
+def test_found_under_another_name(client):
+    """Apple's English store calls it "Sunny Day" by "Jay Chou"; other stores call it 晴天 by 周杰伦."""
+    hub = client.hub
+    want = {"source": "apple", "source_id": "99", "title": "Sunny Day", "artist": "Jay Chou", "album": "Ye Hui Mei",
+            "duration": 2, "aliases": [["晴天", "周杰伦"]]}
+    tid = hub.db.add_track(want, None)
+    hub.process_track(tid)
+    t = hub.db.track(tid)
+    assert (t["status"], t["source"], t["title"], t["artist"]) == ("ready", "netease", "晴天", "周杰伦")
+    found = client.get(f"/v1/tracks/{tid}/candidates", headers=H).json()
+    assert found["netease"] and found["netease"][0]["title"] == "晴天"

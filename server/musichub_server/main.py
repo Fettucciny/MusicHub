@@ -169,8 +169,8 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
 
     @app.get("/v1/tracks/{tid}/candidates", dependencies=[v1])
     def candidates(tid: str):
-        row = track_or_404(tid)
-        return hub.search(f"{row['title']} {row['artist'].split(' / ')[0]}".strip())
+        track_or_404(tid)
+        return hub.candidates(tid)
 
     def clip_response(make) -> FileResponse:
         try:
