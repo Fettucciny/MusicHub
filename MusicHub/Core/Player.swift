@@ -41,6 +41,11 @@ final class Player {
             let item = note.object as? AVPlayerItem
             MainActor.assumeIsolated { self?.itemEnded(item) }
         }
+        NotificationCenter.default.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: nil,
+                                               queue: .main) { [weak self] note in
+            let item = note.object as? AVPlayerItem
+            MainActor.assumeIsolated { self?.itemFailed(item) }
+        }
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil,
                                                queue: .main) { [weak self] note in
             let info = note.userInfo
@@ -138,11 +143,22 @@ final class Player {
         refillNext()
     }
 
-    /// The library changed (a song was edited, replaced or deleted).
+    /// The library changed (a song was edited, replaced, deleted, or is being downloaded again on
+    /// the server). Songs whose file is on the phone stay in the queue whatever the server is doing
+    /// with them, and the song playing keeps its place.
     func libraryChanged(_ library: Library) {
-        queue = queue.compactMap { library.tracks[$0.id] }.filter(\.isPlayable)
-        original = original.compactMap { library.tracks[$0.id] }
-        if index >= queue.count { index = max(0, queue.count - 1) }
+        let playingId = current?.id
+        let nextId = queue.indices.contains(index + 1) ? queue[index + 1].id : nil
+        let keep: (Track) -> Track? = { old in
+            guard let fresh = library.tracks[old.id] else { return nil }      // deleted
+            return fresh.id == playingId || self.downloads.isDownloaded(fresh) ? fresh : nil
+        }
+        queue = queue.compactMap(keep)
+        original = original.compactMap(keep)
+        if let playingId, let i = queue.firstIndex(where: { $0.id == playingId }) { index = i }
+        else if index >= queue.count { index = max(0, queue.count - 1) }
+        let newNext = queue.indices.contains(index + 1) ? queue[index + 1].id : nil
+        if newNext != nextId { refillNext() }
         updateNowPlaying()
     }
 
@@ -155,10 +171,16 @@ final class Player {
         return item
     }
 
-    private func startCurrent() {
+    private func startCurrent(skipped: Int = 0) {
         player.removeAllItems()
         itemTrack = [:]
-        guard let track = current, let item = item(for: track) else { next(); return }
+        guard let track = current, let item = item(for: track) else {
+            // not on the phone (any more): the next one, but don't go round a queue of missing files
+            guard skipped < queue.count, !queue.isEmpty else { stopAtEnd(); return }
+            if index + 1 < queue.count { index += 1 } else if repeatMode != .off { index = 0 } else { stopAtEnd(); return }
+            startCurrent(skipped: skipped + 1)
+            return
+        }
         activateSession()
         player.insert(item, after: nil)
         refillNext()
@@ -196,8 +218,23 @@ final class Player {
         }
         elapsed = 0
         duration = current?.duration ?? 0
+        // AVQueuePlayer moved on to whatever was queued; if that isn't this song (nothing was queued,
+        // or the queue changed meanwhile), start this song ourselves
+        let playing = player.currentItem.flatMap { itemTrack[ObjectIdentifier($0)] }
+        if playing == nil || playing != current?.id {
+            startCurrent()
+            return
+        }
         refillNext()
         updateNowPlaying()
+    }
+
+    /// A file that can't be played (replaced or removed meanwhile): go on with the next song.
+    private func itemFailed(_ item: AVPlayerItem?) {
+        guard let item, itemTrack[ObjectIdentifier(item)] != nil else { return }
+        let failedCurrent = player.currentItem === item
+        itemTrack[ObjectIdentifier(item)] = nil
+        if failedCurrent { next() } else { refillNext() }
     }
 
     private func stopAtEnd() {

@@ -28,7 +28,9 @@ struct Track: Codable, Identifiable, Hashable, Sendable {
     /// The source the song was shared from, when the server can play a clip of it (Check Song).
     var originSource: String?
 
-    var isPlayable: Bool { status == "ready" || status == "review" }
+    /// Has a file to play: ready, to be checked, or being downloaded again on the server (then the
+    /// phone keeps playing its copy until the new one arrives).
+    var isPlayable: Bool { status == "ready" || status == "review" || (isWorking && (phoneSize ?? 0) > 0) }
     var isWorking: Bool { ["queued", "matching", "downloading"].contains(status) }
     var displayArtist: String { artist.isEmpty ? "Unknown Artist" : artist }
     var displayAlbum: String { album.isEmpty ? "Singles" : album }
