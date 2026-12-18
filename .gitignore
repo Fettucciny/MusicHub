@@ -20,3 +20,6 @@ server/music/
 __pycache__/
 .pytest_cache/
 server/tests/.fake_stream.mp3
+
+# icon drafts (personal calligraphy and a name seal): only the encrypted final goes in the repo
+icon-options/
