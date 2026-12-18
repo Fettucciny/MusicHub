@@ -40,6 +40,17 @@ iOS 18+, SwiftUI, `@Observable`. `Library` (sync by revision, JSON on disk), `Do
 
 ## Status
 
-- 2026-12-18: first version written; server tests pass locally (11). App not yet compiled.
+- 2026-12-18: first version written; server tests pass (11, locally and in CI).
+- 2026-12-18: repo public at github.com/Fettucciny/MusicHub; signing secrets set (app IDs
+  `com.fettucciny.musichub` + `.share` registered, profiles "MusicHub App Store" / "MusicHub Share
+  App Store" with certificate H87A2TJ8Q2). First iOS archive **compiled on the first try**; the
+  upload failed only because the App Store Connect app record didn't exist yet (the user creates it
+  on the web: the API can't).
+- 2026-12-18: deployed on Tower (`musichub-server:a38b769`, ~230 MB RAM; ncm ~65 MB, pot ~105 MB).
+  Token: `C:\Users\Yikan\.musichub\token.txt` on FETT (never print it). Live test: a text search
+  and a NetEase link both downloaded from YouTube Music (NetEase not signed in, no YouTube cookies
+  yet → 128k AAC), lyrics found, files in `/mnt/user/media/Music/<artist>/<album>/`.
+- Waiting on the user: App Store Connect app record, Cloudflare hostname → `http://192.168.50.10:8486`,
+  NetEase QR sign-in in the app, optionally YouTube Premium cookies.
 - Not built yet: CarPlay (needs Apple's CarPlay audio entitlement), watching a shared playlist for
   new songs, Apple Music playlists (need MusicKit API).
