@@ -59,7 +59,7 @@ final class Player {
 
     /// Plays `tracks` from `start`. Songs not on the phone yet are skipped.
     func play(_ tracks: [Track], startAt start: Track? = nil, shuffled: Bool = false) {
-        let playable = tracks.filter { downloads.isDownloaded($0) }
+        let playable = tracks.filter { $0.isStream || downloads.isDownloaded($0) }
         guard !playable.isEmpty else {
             errorMessage = "These songs aren't on your phone yet. They download automatically when the server has them."
             return
@@ -129,7 +129,7 @@ final class Player {
     }
 
     func playNext(_ track: Track) {
-        guard downloads.isDownloaded(track) else { return }
+        guard track.isStream || downloads.isDownloaded(track) else { return }
         if queue.isEmpty { play([track]); return }
         queue.insert(track, at: index + 1)
         original.append(track)
@@ -137,7 +137,7 @@ final class Player {
     }
 
     func addToQueue(_ track: Track) {
-        guard downloads.isDownloaded(track) else { return }
+        guard track.isStream || downloads.isDownloaded(track) else { return }
         if queue.isEmpty { play([track]); return }
         queue.append(track)
         original.append(track)
@@ -151,6 +151,7 @@ final class Player {
         let playingId = current?.id
         let nextId = queue.indices.contains(index + 1) ? queue[index + 1].id : nil
         let keep: (Track) -> Track? = { old in
+            if old.isStream { return old }                                    // not in the library
             guard let fresh = library.tracks[old.id] else { return nil }      // deleted
             return fresh.id == playingId || self.downloads.isDownloaded(fresh) ? fresh : nil
         }
@@ -166,8 +167,18 @@ final class Player {
     // MARK: - The AVQueuePlayer behind it
 
     private func item(for track: Track) -> AVPlayerItem? {
-        guard let url = downloads.localURL(for: track) else { return nil }
-        let item = AVPlayerItem(url: url)
+        let item: AVPlayerItem
+        if let path = track.streamPath {
+            // from the server (made on the first request: a few seconds); the next song is asked
+            // for while this one plays, so it's ready in time
+            guard let api = try? API(), let req = try? api.request(path), let url = req.url else { return nil }
+            let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": req.allHTTPHeaderFields ?? [:]])
+            item = AVPlayerItem(asset: asset)
+            item.preferredForwardBufferDuration = 30
+        } else {
+            guard let url = downloads.localURL(for: track) else { return nil }
+            item = AVPlayerItem(url: url)
+        }
         itemTrack[ObjectIdentifier(item)] = track.id
         return item
     }

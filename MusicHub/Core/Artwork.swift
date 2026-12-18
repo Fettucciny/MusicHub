@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import UIKit
 
@@ -15,9 +16,17 @@ final class ArtworkStore {
         return dir
     }
 
+    /// The file for a cover: the server's names are content hashes already; a source's address
+    /// (a song played from For You) gets one.
+    private static func file(_ name: String) -> URL {
+        guard name.hasPrefix("http") else { return dir.appending(path: name) }
+        let hash = SHA256.hash(data: Data(name.utf8)).map { String(format: "%02x", $0) }.joined()
+        return dir.appending(path: "url-" + hash.prefix(32))
+    }
+
     func cachedImage(_ name: String) -> UIImage? {
         if let image = memory.object(forKey: name as NSString) { return image }
-        let file = Self.dir.appending(path: name)
+        let file = Self.file(name)
         guard let data = try? Data(contentsOf: file), let image = UIImage(data: data) else { return nil }
         let small = image.preparingThumbnail(of: CGSize(width: 800, height: 800)) ?? image
         memory.setObject(small, forKey: name as NSString)
@@ -26,16 +35,23 @@ final class ArtworkStore {
 
     /// The cover at full size (for the lock screen, CarPlay and AirPlay receivers), once it's on disk.
     func fullImage(_ name: String) -> UIImage? {
-        UIImage(contentsOfFile: Self.dir.appending(path: name).path)
+        UIImage(contentsOfFile: Self.file(name).path)
     }
 
     func image(_ name: String) async -> UIImage? {
         if let image = cachedImage(name) { return image }
         if let task = loading[name] { return await task.value }
         let task = Task<UIImage?, Never> {
-            guard let api = try? API(), let req = try? api.request("v1/artwork/\(name)"),
-                  let data = try? await api.send(req) else { return nil }
-            try? data.write(to: Self.dir.appending(path: name), options: .atomic)
+            let data: Data?
+            if name.hasPrefix("http"), let url = URL(string: name) {
+                data = try? await URLSession.shared.data(from: url).0
+            } else if let api = try? API(), let req = try? api.request("v1/artwork/\(name)") {
+                data = try? await api.send(req)
+            } else {
+                data = nil
+            }
+            guard let data, UIImage(data: data) != nil else { return nil }
+            try? data.write(to: Self.file(name), options: .atomic)
             return self.cachedImage(name)
         }
         loading[name] = task

@@ -13,6 +13,7 @@ struct NowPlayingView: View {
     enum LyricsState { case loading, loaded, none, searching }
     @State private var scrubbing: Double?
     @State private var skips = (back: 0, forward: 0)            // bounces the skip buttons
+    @State private var adder = Adder()                          // + for a song played from For You
 
     var body: some View {
         VStack(spacing: 20) {
@@ -40,10 +41,19 @@ struct NowPlayingView: View {
                 .animation(.smooth(duration: 0.35), value: showQueue)
                 .animation(.spring(duration: 0.45), value: track.id)
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(track.title).font(.title2.bold()).lineLimit(2)
-                    Text(track.displayArtist).font(.title3).foregroundStyle(.secondary).lineLimit(1)
-                    Text(track.qualityLabel).font(.caption).foregroundStyle(.tertiary)
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(track.title).font(.title2.bold()).lineLimit(2)
+                        Text(track.displayArtist).font(.title3).foregroundStyle(.secondary).lineLimit(1)
+                        if track.isStream {
+                            Label("From \(Source.name(track.source ?? "")) · not in your library", systemImage: "antenna.radiowaves.left.and.right")
+                                .font(.caption).foregroundStyle(.tertiary)
+                        } else {
+                            Text(track.qualityLabel).font(.caption).foregroundStyle(.tertiary)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    if let c = track.asCandidate { AddButton(candidate: c, adder: adder, size: .title) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .id("names" + track.id)

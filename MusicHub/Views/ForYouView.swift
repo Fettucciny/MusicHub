@@ -12,6 +12,22 @@ struct ForYouView: View {
     @State private var error: String?
     @State private var clip = ClipPlayer()
     @State private var adder = Adder()
+    @State private var played = 0
+
+    /// Every song For You shows that can be played in full, each once.
+    private var allSongs: [Candidate] {
+        var seen = Set<String>()
+        return sections.flatMap(\.songs).filter { $0.libraryId == nil && seen.insert($0.id).inserted }
+    }
+
+    /// Plays songs from For You (whole songs, streamed by the server), shuffled.
+    private func playAll(_ songs: [Candidate], startAt first: Candidate? = nil) {
+        let tracks = songs.compactMap(Track.init(listening:))
+        guard !tracks.isEmpty else { return }
+        clip.stop()
+        played += 1
+        player.play(tracks, startAt: first.flatMap(Track.init(listening:)), shuffled: true)
+    }
 
     var body: some View {
         NavigationStack {
@@ -52,8 +68,19 @@ struct ForYouView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(greeting).font(.title2.bold())
-            Text("New music picked from what you listen to. Tap to hear a clip, + to add.")
+            Text("New music in the styles you listen to. Tap a cover for a clip, + to add.")
                 .font(.subheadline).foregroundStyle(.secondary)
+            Button { playAll(allSongs) } label: {
+                Label("Play For You", systemImage: "shuffle")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .disabled(allSongs.isEmpty)
+            .padding(.top, 8)
+            .symbolEffect(.bounce, value: played)
         }
         .padding(.horizontal)
     }
@@ -112,17 +139,27 @@ struct ForYouView: View {
     private func shelf(_ section: DiscoverSection, big: Bool) -> some View {
         let side: CGFloat = big ? 170 : 140
         return VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(section.title).font(.title3.bold()).lineLimit(1)
-                if let s = section.subtitle, !s.isEmpty {
-                    Text(s).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(section.title).font(.title3.bold()).lineLimit(1)
+                    if let s = section.subtitle, !s.isEmpty {
+                        Text(s).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
+                Spacer()
+                Button { playAll(section.songs) } label: {
+                    Image(systemName: "play.fill").font(.footnote.weight(.bold))
+                        .padding(10).background(.tint.opacity(0.15), in: Circle())
+                }
+                .accessibilityLabel("Play \(section.title)")
             }
             .padding(.horizontal)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(section.songs) { song in
-                        DiscoverCard(song: song, side: side, clip: clip, adder: adder)
+                        DiscoverCard(song: song, side: side, clip: clip, adder: adder) {
+                            playAll(section.songs, startAt: song)
+                        }
                             .scrollTransition(.interactive) { view, phase in
                                 view.scaleEffect(phase.isIdentity ? 1 : 0.92).opacity(phase.isIdentity ? 1 : 0.7)
                             }
@@ -169,6 +206,7 @@ struct DiscoverCard: View {
     let side: CGFloat
     let clip: ClipPlayer
     let adder: Adder
+    var play: () -> Void = {}
     @State private var progress = 0.0
 
     var body: some View {
@@ -186,7 +224,10 @@ struct DiscoverCard: View {
                 .animation(.spring(duration: 0.4, bounce: 0.35), value: isPlaying)
             }
             .buttonStyle(PressableStyle())
-            .contextMenu { CandidateMenu(candidate: song, adder: adder) }
+            .contextMenu {
+                Button(action: play) { Label("Play", systemImage: "play") }
+                CandidateMenu(candidate: song, adder: adder, offerPlay: false)
+            }
             HStack(alignment: .top, spacing: 4) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(song.title).font(.footnote.weight(.medium)).lineLimit(1)

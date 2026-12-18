@@ -96,3 +96,11 @@ def test_safe_file_names():
     long = safe("恋" * 200, "x")
     assert len(long.encode()) <= 150 and set(long) == {"恋"}
     assert safe("a/b: c?", "x") == "a_b_ c_"
+
+
+def test_sounds_like_leaves_out_the_seed():
+    from musichub_server.discover import _key, _like
+    seed = _key("Without You — Acoustic Version", "高爾宣")
+    assert _like(_key("So Bad", "高爾宣OSN"), seed)
+    assert _like(_key("Without You", "Someone"), seed)
+    assert not _like(_key("離開我的依賴", "王艷薇"), seed)

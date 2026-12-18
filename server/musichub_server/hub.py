@@ -36,6 +36,7 @@ class Hub:
         if start_workers:
             self.disk_cleanup()     # half-finished downloads from before a restart
             self.resume()
+        self.start_workers = start_workers
 
     @property
     def tmp_dir(self) -> Path:

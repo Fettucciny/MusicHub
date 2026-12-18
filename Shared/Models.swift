@@ -27,6 +27,8 @@ struct Track: Codable, Identifiable, Hashable, Sendable {
     var hasLyrics: Bool?
     /// The source the song was shared from, when the server can play a clip of it (Check Song).
     var originSource: String?
+    /// A song not in the library, played from the server (For You, Search): its server path.
+    var streamPath: String? = nil
 
     /// Has a file to play: ready, to be checked, or being downloaded again on the server (then the
     /// phone keeps playing its copy until the new one arrives).
@@ -96,6 +98,25 @@ struct Candidate: Codable, Identifiable, Hashable, Sendable {
 
     /// The server path of a 30-second clip of it.
     var clipPath: String? { sourceId.map { "v1/clip/\(source)/\($0)" } }
+}
+
+extension Track {
+    /// A song from For You or Search, to listen to before adding it (NetEase and YouTube only).
+    init?(listening c: Candidate) {
+        guard let sid = c.sourceId, ["netease", "ytmusic", "youtube"].contains(c.source) else { return nil }
+        self.init(id: "listen:\(c.source):\(sid)", title: c.title, artist: c.artist, album: c.album ?? "",
+                  duration: c.duration, source: c.source, sourceId: sid, artwork: c.artworkUrl,
+                  status: "ready", addedAt: 0, updatedAt: 0, streamPath: "v1/listen/\(c.source)/\(sid)")
+    }
+
+    var isStream: Bool { streamPath != nil }
+
+    /// The search result it was made from (to add it).
+    var asCandidate: Candidate? {
+        guard isStream, let source, let sourceId else { return nil }
+        return Candidate(source: source, sourceId: sourceId, title: title, artist: artist, album: album,
+                         duration: duration, artworkUrl: artwork)
+    }
 }
 
 /// A For You section: songs to discover.

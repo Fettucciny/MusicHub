@@ -178,10 +178,16 @@ struct AddButton: View {
 /// Long-press menu of a found song.
 struct CandidateMenu: View {
     @Environment(Library.self) private var library
+    @Environment(Player.self) private var player
     let candidate: Candidate
     let adder: Adder
+    var offerPlay = true
 
     var body: some View {
+        if offerPlay, candidate.libraryId == nil, let track = Track(listening: candidate) {
+            Button { player.play([track]) } label: { Label("Play the Whole Song", systemImage: "play") }
+            Button { player.playNext(track) } label: { Label("Play Next", systemImage: "text.insert") }
+        }
         if adder.state(candidate) == .none {
             Button { adder.add(candidate, library: library) } label: { Label("Add to Library", systemImage: "plus") }
         }

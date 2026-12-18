@@ -36,6 +36,16 @@ class Discover:
         self._styles_file = hub.cfg.data_dir / "styles.json"
         self._names: dict[int, str] | None = None
 
+    def warm(self) -> None:
+        """Build For You in the background (at startup), so the first look is quick."""
+        threading.Thread(target=lambda: self._safe_sections(), daemon=True, name="discover-warm").start()
+
+    def _safe_sections(self) -> None:
+        try:
+            self.sections()
+        except Exception as e:  # noqa: BLE001
+            log.warning("discover warm-up: %s", e)
+
     def sections(self, refresh: bool = False) -> list[dict]:
         with self._lock:
             if self._cache and not refresh and time.time() - self._cache[0] < KEEP_S:
@@ -106,7 +116,7 @@ class Discover:
             for s in songs:
                 k = _key(s.get("title", ""), s.get("artist", ""))
                 if ((s.get("source"), s.get("source_id")) in have or k in names or k in shown
-                        or not s.get("source_id") or per_artist[k[1]] >= PER_ARTIST or (avoid and k[1] == avoid)):
+                        or not s.get("source_id") or per_artist[k[1]] >= PER_ARTIST or _like(k, avoid)):
                     continue
                 shown.add(k)
                 per_artist[k[1]] += 1
@@ -134,8 +144,7 @@ class Discover:
         yt_seeds = [r for r in rows if r["source"] in ("ytmusic", "youtube")]
         for seed in random.sample(yt_seeds, min(2, len(yt_seeds))):
             jobs.append((f"Sounds like {seed['title']}", "Similar music by other artists", f"radio:{seed['id']}",
-                         lambda seed=seed: hub.youtube.radio(seed["source_id"], 25), 12,
-                         norm((seed["artist"] or "").split(" / ")[0])))
+                         lambda seed=seed: hub.youtube.radio(seed["source_id"], 25), 12, _key(seed["title"], seed["artist"])))
 
         def run(job):
             title, subtitle, sid, fetch, limit, avoid = job
@@ -156,6 +165,15 @@ class Discover:
             if picked:
                 sections.append({"id": sid, "title": title, "subtitle": subtitle, "songs": picked})
         return sections
+
+
+def _like(k: tuple[str, str], seed: tuple[str, str] | None) -> bool:
+    """The seed song again (another version) or its artist (spelled another way: "高爾宣OSN")."""
+    if not seed:
+        return False
+    (title, artist), (s_title, s_artist) = k, seed
+    same = lambda a, b: bool(a and b) and (a in b or b in a)      # noqa: E731
+    return same(artist, s_artist) or (len(min(title, s_title, key=len)) >= 3 and same(title, s_title))
 
 
 def _key(title: str, artist: str) -> tuple[str, str]:

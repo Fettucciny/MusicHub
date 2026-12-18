@@ -58,6 +58,8 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
     app = FastAPI(title="MusicHub", version=cfg.version, docs_url=None, redoc_url=None)
     app.state.hub = hub
     discover_ = Discover(hub)
+    if getattr(hub, "start_workers", False):      # the real server, not a test's
+        discover_.warm()
 
     def auth(request: Request) -> None:
         given = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
