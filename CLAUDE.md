@@ -55,6 +55,9 @@ iOS 18+, SwiftUI, `@Observable`. `Library` (sync by revision, JSON on disk), `Do
 - 2026-12-18: YouTube Premium cookies come from the PC: DeskWidget's **MusicHub** tool reads Firefox's
   youtube.com cookies every 30 min and PUTs them to `/v1/youtube/cookies` on change (or every 6 h).
   Verified: a ytmusic re-download went from 128k to 256k AAC.
-- Waiting on the user: Cloudflare hostname → `http://192.168.50.10:8486`, NetEase QR sign-in in the app.
+- 2026-12-18: internal TestFlight group "Internal Tester" (all builds) with the user. NetEase signed in
+  (Fettucciny, VIP: lossless FLAC verified; Jay Chou isn't on NetEase, st=-200, so falls back to YT Music).
+  Cloudflare tunnel `https://music.jerry-joy.com` → the server; the phone synced the library and
+  downloaded audio and artwork through it. Setup is complete.
 - Not built yet: CarPlay (needs Apple's CarPlay audio entitlement), watching a shared playlist for
   new songs, Apple Music playlists (need MusicKit API).
