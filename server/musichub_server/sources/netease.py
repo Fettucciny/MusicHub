@@ -4,6 +4,7 @@ Plays and downloads only what that account is entitled to: VIP songs need a VIP 
 30-second preview counts as unavailable."""
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 
@@ -97,6 +98,38 @@ class NetEase:
         """Today's recommendations for the signed-in account."""
         data = self.api("/recommend/songs").get("data") or {}
         return [self._cand(s) for s in data.get("dailySongs") or []]
+
+    def styles(self, song_id: str) -> list[tuple[int, str]]:
+        """A song's styles (曲风) as NetEase tags them: [(tag id, "流行-法国流行"), ...]."""
+        body = self.api("/song/wiki/summary", id=song_id)
+        out = []
+        for block in (body.get("data") or {}).get("blocks") or []:
+            for c in block.get("creatives") or []:
+                if c.get("creativeType") != "songTag":
+                    continue
+                for r in c.get("resources") or []:
+                    title = ((r.get("uiElement") or {}).get("mainTitle") or {})
+                    url = ((title.get("action") or {}).get("clickAction") or {}).get("targetUrl") or ""
+                    m = re.search(r"tagId=(\d+)", url)
+                    if m and title.get("title"):
+                        out.append((int(m.group(1)), title["title"]))
+        return out
+
+    def style_names(self) -> dict[int, str]:
+        """Every style's English name (or Chinese, when it has none), by tag id."""
+        names: dict[int, str] = {}
+
+        def walk(tags):
+            for t in tags or []:
+                names[t["tagId"]] = t.get("enName") or t.get("tagName") or ""
+                walk(t.get("childrenTags"))
+        walk(self.api("/style/list").get("data"))
+        return names
+
+    def style_songs(self, tag_id: int, size: int = 40) -> list[dict]:
+        """The most popular songs of a style."""
+        data = self.api("/style/song", tagId=tag_id, size=size, sort=0).get("data") or {}
+        return [self._cand(s) for s in data.get("songs") or []]
 
     def artist_top(self, song_id: str, limit: int = 12) -> tuple[str, list[dict]]:
         """(artist, their most played songs) for the first artist of a song."""

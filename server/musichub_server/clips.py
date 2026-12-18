@@ -10,11 +10,13 @@ from pathlib import Path
 LENGTH = 30
 
 
-def make(dest_dir: Path, key: str, src: str, start: float, headers: dict | None = None) -> Path:
-    """The clip of `src` (a file path or an http URL) from `start` seconds, as .m4a."""
+def make(dest_dir: Path, key: str, src: str, start: float, headers: dict | None = None,
+         length: float | None = LENGTH) -> Path:
+    """The clip of `src` (a file path or an http URL) from `start` seconds, as .m4a; `length`
+    None: all of it (a whole song to listen to)."""
     dest_dir.mkdir(parents=True, exist_ok=True)
     _sweep(dest_dir)
-    out = dest_dir / (hashlib.sha1(f"{key}@{start:.0f}".encode()).hexdigest()[:20] + ".m4a")
+    out = dest_dir / (hashlib.sha1(f"{key}@{start:.0f}/{length}".encode()).hexdigest()[:20] + ".m4a")
     if out.is_file() and out.stat().st_size > 0:
         return out
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y"]
@@ -28,9 +30,9 @@ def make(dest_dir: Path, key: str, src: str, start: float, headers: dict | None 
     if start > 0:
         cmd += ["-ss", f"{start:.1f}"]
     tmp = out.with_suffix(".part.m4a")
-    cmd += ["-i", src, "-t", str(LENGTH), "-vn", "-map", "0:a:0", "-c:a", "aac", "-b:a", "160k",
+    cmd += ["-i", src] + (["-t", str(length)] if length else []) + ["-vn", "-map", "0:a:0", "-c:a", "aac", "-b:a", "160k",
             "-movflags", "+faststart", str(tmp)]
-    r = subprocess.run(cmd, capture_output=True, timeout=90)
+    r = subprocess.run(cmd, capture_output=True, timeout=90 if length else 300)
     if r.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
         tmp.unlink(missing_ok=True)
         raise RuntimeError("couldn't cut the clip: " + r.stderr.decode(errors="replace")[-300:])

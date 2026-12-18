@@ -208,6 +208,12 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
         """30 s of a search result (from /v1/tracks/{id}/candidates)."""
         return clip_response(lambda: hub.clip_of(source, source_id, start))
 
+    @app.get("/v1/listen/{source}/{source_id}", dependencies=[v1])
+    def listen(source: str, source_id: str):
+        """A whole song that isn't in the library (NetEase or YouTube), as AAC, to play from For You
+        or Search before adding it. Made on the first request (a few seconds), then kept a day."""
+        return clip_response(lambda: hub.listen(source, source_id))
+
     @app.delete("/v1/tracks/{tid}", dependencies=[v1])
     def delete_track(tid: str, delete_files: bool = True):
         track_or_404(tid)

@@ -242,10 +242,18 @@ def test_search_add_and_discover(client):
     found = client.get("/v1/search", headers=H, params={"q": "晴天"}).json()
     assert found["netease"][0]["library_id"] == t["id"]
     hub = client.hub
-    hub.netease.daily = lambda: [hub.netease.details("1"), hub.netease.details("2")]
-    hub.netease.artist_top = lambda sid: ("周杰伦", [hub.netease.details("2")])
-    hub.netease.chart = lambda: [hub.netease.details("2")]
-    hub.youtube.radio = lambda vid: []
+    hub.netease.daily = lambda: [hub.netease.details("1")]
+    hub.netease.styles = lambda sid: [(1020, "流行-华语流行")]
+    hub.netease.style_names = lambda: {1020: "C-Pop"}
+    hub.netease.style_songs = lambda tag: [hub.netease.details("2"), hub.netease.details("1")]
+    hub.youtube.radio = lambda vid, limit=15: []
     sections = client.get("/v1/discover", headers=H).json()
-    daily = next(s for s in sections if s["id"] == "daily")
-    assert [s["title"] for s in daily["songs"]] == ["VIP Song"]       # 晴天 is in the library already
+    assert not any(s["id"] == "daily" for s in sections)              # 晴天 is in the library already
+    style = next(s for s in sections if s["id"] == "style:1020")      # the library's style
+    assert style["title"] == "C-Pop" and [s["title"] for s in style["songs"]] == ["VIP Song"]
+    assert not any(s["id"].startswith("artist:") for s in sections)
+    # a whole song to listen to before adding it
+    r = client.get("/v1/listen/netease/2", headers=H)
+    assert r.status_code == 200 and len(r.content) > 50_000
+    r = client.get("/v1/listen/netease/2", headers={**H, "Range": "bytes=0-99"})
+    assert r.status_code == 206 and len(r.content) == 100

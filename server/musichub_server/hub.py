@@ -144,7 +144,14 @@ class Hub:
         return self.netease if source == "netease" else self.youtube
 
     # ---- clips: 30 s to compare versions by ear -------------------------------------------
-    def clip_of(self, source: str, source_id: str, start: float, country: str | None = None) -> Path:
+    def listen(self, source: str, source_id: str) -> Path:
+        """All of a song that isn't in the library (For You, Search), to listen to before adding it."""
+        if source not in ("netease", "youtube", "ytmusic"):
+            raise Unavailable("only NetEase and YouTube songs can be played in full")
+        return self.clip_of(source, source_id, 0.0, length=None)
+
+    def clip_of(self, source: str, source_id: str, start: float, country: str | None = None,
+                length: float | None = clips.LENGTH) -> Path:
         """A clip from a source's own stream (a search result, or the song as it was shared)."""
         headers = None
         if source == "netease":
@@ -155,7 +162,7 @@ class Hub:
             url, start = self.apple.preview(source_id, country), 0.0     # Apple's preview is a clip already
         else:
             raise Unavailable("nothing to play for this source")
-        return clips.make(self.tmp_dir / "clips", f"{source}:{source_id}", url, start, headers)
+        return clips.make(self.tmp_dir / "clips", f"{source}:{source_id}", url, start, headers, length)
 
     def track_clip(self, tid: str, start: float | None) -> Path:
         """A clip of the downloaded file (what the library has now)."""
