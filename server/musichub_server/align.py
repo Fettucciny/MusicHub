@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import subprocess
 import threading
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -133,6 +134,16 @@ def line_times(lines: list[str], heard: list[tuple[str, float]], duration: float
     return [t or 0.0 for t in times], share
 
 
+def _samples(audio: Path):
+    """The song as Whisper hears it: 16 kHz mono floats (decoded by ffmpeg, which reads any file)."""
+    import numpy as np
+    r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(audio), "-vn", "-ac", "1", "-ar", "16000",
+                        "-f", "f32le", "-"], capture_output=True, timeout=300)
+    if r.returncode != 0 or not r.stdout:
+        raise RuntimeError("couldn't decode the song: " + r.stderr.decode(errors="replace")[-200:])
+    return np.frombuffer(r.stdout, dtype=np.float32).copy()
+
+
 def to_lrc(lines: list[str], times: list[float]) -> str:
     def stamp(t: float) -> str:
         m, s = divmod(max(0.0, t), 60)
@@ -147,7 +158,7 @@ def align(audio: Path, text: str, duration: float, models_dir: Path) -> tuple[st
     if len(lines) < 4:
         return None, 0.0
     model = _whisper(models_dir)
-    segments, info = model.transcribe(str(audio), language=language(text), word_timestamps=True,
+    segments, info = model.transcribe(_samples(audio), language=language(text), word_timestamps=True,
                                       vad_filter=True, condition_on_previous_text=False, beam_size=5)
     heard: list[tuple[str, float]] = []
     for seg in segments:
