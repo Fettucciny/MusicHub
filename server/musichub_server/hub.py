@@ -220,6 +220,9 @@ class Hub:
     def process_track(self, tid: str) -> None:
         try:
             self._process(tid)
+        except Exception as e:  # noqa: BLE001 (never leave a song stuck at "downloading")
+            log.exception("process_track(%s) failed", tid)
+            self.db.update_track(tid, status="failed", error=f"{type(e).__name__}: {e}"[:500])
         finally:
             with self._lock:
                 self._busy.discard(tid)

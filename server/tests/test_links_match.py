@@ -88,3 +88,11 @@ def test_apple_original_names():
     assert _vote(["KOYOTE", "???", "???"]) == "KOYOTE"
     assert _same_chinese("周杰伦", "周杰倫") and _same_chinese("萧敬腾", "蕭敬騰")
     assert not _same_chinese("弗兰克・辛纳特拉", "法蘭克辛納屈") and not _same_chinese("泰勒·斯威夫特", "泰勒絲")
+
+
+def test_safe_file_names():
+    from musichub_server.files import safe
+    assert safe("ᅠ" * 200, "Untitled") == "Untitled"            # only invisible filler
+    long = safe("恋" * 200, "x")
+    assert len(long.encode()) <= 150 and set(long) == {"恋"}
+    assert safe("a/b: c?", "x") == "a_b_ c_"

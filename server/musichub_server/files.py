@@ -17,10 +17,20 @@ from .sources import UA
 PHONE_READY = {"aac", "mp3", "alac"}    # codecs the iPhone plays that aren't worth re-encoding
 
 
+# blank-looking characters some uploaders fill titles with (Hangul fillers, zero-width marks)
+_INVISIBLE = re.compile("[\u115f\u1160\u3164\uffa0\u200b-\u200f\u2060\ufeff]")
+MAX_NAME_BYTES = 150    # file systems allow 255 bytes a name; leaves room for "01 ", " (2)" and ".flac"
+
+
 def safe(name: str, fallback: str) -> str:
-    name = unicodedata.normalize("NFC", name or "").strip()
+    """A file or folder name: no path characters, no invisible filler, at most MAX_NAME_BYTES."""
+    name = unicodedata.normalize("NFC", name or "")
+    name = _INVISIBLE.sub("", name).strip()
     name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", name).strip(" .")
-    return name[:120] or fallback
+    raw = name.encode("utf-8")
+    if len(raw) > MAX_NAME_BYTES:
+        name = raw[:MAX_NAME_BYTES].decode("utf-8", "ignore").rstrip(" .")
+    return name or fallback
 
 
 def library_path(music_dir: Path, meta: dict, ext: str) -> Path:
