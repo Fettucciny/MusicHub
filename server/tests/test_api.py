@@ -169,3 +169,24 @@ def test_youtube_cookies_upload(client):
     r = client.put("/v1/youtube/cookies", headers={**H, "Content-Type": "text/plain"},
                    content="# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tX\tY\n")
     assert r.status_code == 200 and client.hub.cfg.youtube_cookies.is_file()
+
+
+def test_shared_source_comes_first(client):
+    hub = client.hub
+    assert hub.order_for({"source": "youtube", "source_id": "v"})[:2] == ["ytmusic", "youtube"]
+    assert hub.order_for({"source": "ytmusic", "source_id": "v"})[0] == "ytmusic"
+    assert hub.order_for({"source": "netease", "source_id": "1"})[0] == "netease"
+    assert hub.order_for({"source": "apple", "source_id": "9"}) == hub.source_order()
+    # a YouTube share is the video itself, never NetEase's copy of a song with the same name
+    client.post("/v1/share", headers=H, json={"url": "https://www.youtube.com/watch?v=yt2"})
+    lib = wait(client, lambda l: any(t["status"] in ("ready", "review") for t in l["tracks"]))
+    t = lib["tracks"][0]
+    assert (t["source"], t["source_id"]) == ("ytmusic", "yt2")
+
+
+def test_other_length_is_not_sure(tmp_path):
+    from musichub_server import match
+    want = {"source": "apple", "title": "庸人自娱", "artist": "胡大墙", "duration": 194.4}
+    assert match.same_length(want, {"duration": 195})
+    assert not match.same_length(want, {"duration": 161})
+    assert match.same_length({**want, "source": "youtube"}, {"duration": 161})

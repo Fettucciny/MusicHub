@@ -74,6 +74,16 @@ def score(want: dict, got: dict) -> float:
     return round(max(0.0, min(1.0, s)), 3)
 
 
+def same_length(want: dict, got: dict, slack: float = 4.0) -> bool:
+    """False when both lengths are known from a catalog and differ by more than `slack` seconds:
+    then it's most likely another version (radio edit, remix, live, extended). A YouTube video's
+    length isn't a catalog length (intros, outros), so a want from YouTube is never judged by it."""
+    a, b = want.get("duration"), got.get("duration")
+    if not a or not b or want.get("source") in ("youtube", None) or want.get("query"):
+        return True
+    return abs(float(a) - float(b)) <= slack
+
+
 def best(want: dict, candidates: list[dict]) -> tuple[dict | None, float]:
     scored = sorted(((score(want, c), i, c) for i, c in enumerate(candidates)), key=lambda x: (-x[0], x[1]))
     return (scored[0][2], scored[0][0]) if scored else (None, 0.0)

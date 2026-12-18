@@ -142,6 +142,20 @@ class Hub:
     def _client(self, source: str):
         return self.netease if source == "netease" else self.youtube
 
+    def order_for(self, want: dict) -> list[str]:
+        """Where to look, in order. A song shared from a source the server can download from is
+        taken from there first: the user picked that version (a remix, a live take, a re-upload),
+        and other sources' copies are often a different one. The rest only if it can't be had."""
+        order = self.source_order()
+        src = want.get("source")
+        if want.get("pin"):
+            return [src]
+        # a YouTube video is fetched as itself through YouTube Music first (the same video id, but
+        # Premium's 256k stream), then as a plain video
+        first = {"netease": ["netease"], "ytmusic": ["ytmusic", "youtube"],
+                 "youtube": ["ytmusic", "youtube"]}.get(src, [])
+        return first + [s for s in order if s not in first]
+
     def find(self, source: str, want: dict) -> tuple[dict | None, float]:
         """The best candidate for `want` on `source`, and how sure we are."""
         hint_src, hint_id = want.get("source"), want.get("source_id")
@@ -168,25 +182,41 @@ class Hub:
         if not row:
             return
         want = json.loads(row["wanted"] or "{}")
-        order = [want["source"]] if want.get("pin") else self.source_order()
         self.db.update_track(tid, status="matching", error=None)
         reasons, got, cand, score = [], None, None, 0.0
         tmp = self.tmp_dir / tid
-        for source in order:
+        unsure: list[tuple[float, str, dict]] = []   # matches to check, tried only if no source is sure
+
+        def fetch(source: str, c: dict) -> object:
+            self.db.update_track(tid, status="downloading", source=source, source_id=c["source_id"])
+            return self._client(source).download(c, tmp)
+
+        for source in self.order_for(want):
             if not self.enabled(source):
                 continue
             try:
-                cand, score = self.find(source, want)
-                if not cand or score < match.REVIEW:
-                    reasons.append(f"{source}: no good match" + (f" (best {score:.2f})" if cand else ""))
+                c, s = self.find(source, want)
+                if c and s >= match.REVIEW and not match.same_length(want, c):
+                    s = min(s, match.AUTO_ACCEPT - 0.01)      # another version (edit, remix, live)
+                if not c or s < match.REVIEW:
+                    reasons.append(f"{source}: no good match" + (f" (best {s:.2f})" if c else ""))
                     continue
-                self.db.update_track(tid, status="downloading", source=source, source_id=cand["source_id"])
-                got = self._client(source).download(cand, tmp)
+                if s < match.AUTO_ACCEPT:
+                    unsure.append((s, source, c))
+                    reasons.append(f"{source}: unsure match ({s:.2f})")
+                    continue
+                got, cand, score = fetch(source, c), c, s
                 break
             except Unavailable as e:
                 reasons.append(str(e))
             except Exception as e:  # noqa: BLE001
                 log.exception("track %s on %s", tid, source)
+                reasons.append(f"{source}: {e}"[:200])
+        for s, source, c in sorted(unsure, key=lambda x: -x[0]) if not got else []:
+            try:
+                got, cand, score = fetch(source, c), c, s
+                break
+            except Exception as e:  # noqa: BLE001
                 reasons.append(f"{source}: {e}"[:200])
         if not got:
             self.db.update_track(tid, status="failed", error="; ".join(reasons) or "no source is set up")
