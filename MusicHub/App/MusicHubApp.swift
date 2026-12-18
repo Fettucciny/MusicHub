@@ -8,6 +8,7 @@ struct MusicHubApp: App {
     @State private var downloads: Downloads
     @State private var player: Player
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(Appearance.key) private var appearance = Appearance.dark
 
     init() {
         let library = Library()
@@ -29,6 +30,7 @@ struct MusicHubApp: App {
                 .environment(library)
                 .environment(downloads)
                 .environment(player)
+                .preferredColorScheme(appearance.scheme)
                 .task {
                     await library.sync()
                     downloads.kick()

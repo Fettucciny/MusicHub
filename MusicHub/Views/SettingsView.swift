@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct SettingsView: View {
+    @AppStorage(Appearance.key) private var appearance = Appearance.dark
     @Environment(Library.self) private var library
     @Environment(Downloads.self) private var downloads
     @State private var status: ServerStatus?
@@ -33,6 +34,12 @@ struct SettingsView: View {
                     Text("Drag to reorder. A song comes from the first source that has it; NetEase gives lossless with VIP, YouTube Music gives 256 kbps AAC with Premium.")
                 }
                 .environment(\.editMode, .constant(.active))
+                Section("Appearance") {
+                    Picker("Theme", selection: $appearance) {
+                        ForEach(Appearance.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                }
                 Section("Accounts") {
                     NavigationLink {
                         NetEaseLoginView()
