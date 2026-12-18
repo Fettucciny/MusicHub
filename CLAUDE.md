@@ -50,7 +50,11 @@ iOS 18+, SwiftUI, `@Observable`. `Library` (sync by revision, JSON on disk), `Do
   Token: `C:\Users\Yikan\.musichub\token.txt` on FETT (never print it). Live test: a text search
   and a NetEase link both downloaded from YouTube Music (NetEase not signed in, no YouTube cookies
   yet → 128k AAC), lyrics found, files in `/mnt/user/media/Music/<artist>/<album>/`.
-- Waiting on the user: App Store Connect app record, Cloudflare hostname → `http://192.168.50.10:8486`,
-  NetEase QR sign-in in the app, optionally YouTube Premium cookies.
+- 2026-12-18: App Store Connect record "JnJ MusicHub" (app id 6849185831) created by the user; first
+  TestFlight upload succeeded (run 50322706703; one earlier run sat queued 20 min and was cancelled).
+- 2026-12-18: YouTube Premium cookies come from the PC: DeskWidget's **MusicHub** tool reads Firefox's
+  youtube.com cookies every 30 min and PUTs them to `/v1/youtube/cookies` on change (or every 6 h).
+  Verified: a ytmusic re-download went from 128k to 256k AAC.
+- Waiting on the user: Cloudflare hostname → `http://192.168.50.10:8486`, NetEase QR sign-in in the app.
 - Not built yet: CarPlay (needs Apple's CarPlay audio entitlement), watching a shared playlist for
   new songs, Apple Music playlists (need MusicKit API).
