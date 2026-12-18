@@ -1,8 +1,13 @@
 """Apple Music links give the song's details only (the public iTunes lookup, no account): the
-audio is protected and is downloaded from another source. Playlists need Apple's MusicKit API,
-which this server doesn't use."""
+audio is protected and is downloaded from another source.
+
+Playlists: a shared playlist's public web page (music.apple.com/…/playlist/…) carries its song list
+as JSON in `<script id="serialized-server-data">`; the songs' clean details then come from one
+batched iTunes lookup. No MusicKit token needed. If Apple changes that page, `parse_playlist_page`
+is the one place to fix."""
 from __future__ import annotations
 
+import json
 import re
 
 import httpx
@@ -10,13 +15,16 @@ import httpx
 from . import UA, Unavailable
 
 API = "https://itunes.apple.com/lookup"
+# Stores asked first for a song's names: the US store gives Chinese songs English names ("Daqiang Hu"),
+# the China store the original ones (胡大墙), which match NetEase. Western songs read the same in both.
+NAME_STORES = ("cn",)
 
 
 def _cand(r: dict) -> dict:
     art = r.get("artworkUrl100") or ""
     return {
         "source": "apple", "source_id": str(r.get("trackId")), "title": r.get("trackName", ""),
-        "artist": r.get("artistName", ""), "album": r.get("collectionName", ""),
+        "artist": r.get("artistName", ""), "album": re.sub(r" - (Single|EP)$", "", r.get("collectionName", "")),
         "duration": (r.get("trackTimeMillis") or 0) / 1000 or None, "track_no": r.get("trackNumber"),
         "year": int(r["releaseDate"][:4]) if r.get("releaseDate") else None,
         "artwork_url": re.sub(r"/\d+x\d+bb\.", "/1200x1200bb.", art) or None,
@@ -33,19 +41,103 @@ class Apple:
         r.raise_for_status()
         return r.json().get("results") or []
 
+    def _stores(self, country: str | None) -> list[str]:
+        return list(dict.fromkeys([*NAME_STORES, country or self.country]))
+
+    def tracks(self, ids: list[str], country: str | None = None) -> dict[str, dict]:
+        """Candidates by track id, from the first store (NAME_STORES, then `country`) that has each."""
+        found: dict[str, dict] = {}
+        for store in self._stores(country):
+            left = [i for i in ids if i not in found and i.isdigit()]
+            for k in range(0, len(left), 150):
+                try:
+                    rows = self._lookup(id=",".join(left[k:k + 150]), country=store)
+                except (httpx.HTTPError, ValueError):
+                    continue
+                for row in rows:
+                    if row.get("wrapperType") == "track":
+                        found[str(row.get("trackId"))] = _cand(row)
+        return found
+
     def details(self, track_id: str, country: str | None = None) -> dict:
-        songs = [r for r in self._lookup(id=track_id, country=country or self.country) if r.get("wrapperType") == "track"]
-        if not songs:
+        song = self.tracks([track_id], country).get(track_id)
+        if not song:
             raise Unavailable("Apple Music: song not found")
-        return _cand(songs[0])
+        return song
 
     def album(self, album_id: str, country: str | None = None) -> tuple[str, list[dict]]:
-        rows = self._lookup(id=album_id, entity="song", country=country or self.country)
+        rows = []
+        for store in self._stores(country):
+            try:
+                rows = self._lookup(id=album_id, entity="song", country=store)
+            except (httpx.HTTPError, ValueError):
+                rows = []
+            if any(r.get("wrapperType") == "track" for r in rows):
+                break
         coll = next((r for r in rows if r.get("wrapperType") == "collection"), {})
         songs = [_cand(r) for r in rows if r.get("wrapperType") == "track"]
         if not songs:
             raise Unavailable("Apple Music: album not found")
-        return coll.get("collectionName") or "Apple Music album", songs
+        return re.sub(r" - (Single|EP)$", "", coll.get("collectionName") or "") or "Apple Music album", songs
+
+
+    def playlist(self, url: str, country: str | None = None) -> tuple[str, list[dict]]:
+        r = self.http.get(url, headers={"Accept-Language": "en-US,en;q=0.8"}, follow_redirects=True)
+        if r.status_code == 404:
+            raise Unavailable("Apple Music: playlist not found (is it shared publicly?)")
+        r.raise_for_status()
+        name, songs, total = parse_playlist_page(r.text)
+        if not songs:
+            raise Unavailable("Apple Music: couldn't read this playlist's songs")
+        # clean details (original-language names, album, year, track number) from the store
+        found = self.tracks([s["source_id"] for s in songs], country)
+        # very long playlists: the page may hold only the first part (total > len(songs)); not seen yet
+        return name, [found.get(s["source_id"]) or s for s in songs]
+
+
+def parse_playlist_page(html: str) -> tuple[str, list[dict], int | None]:
+    """(playlist name, songs as candidates from the page itself, the playlist's song count)."""
+    m = re.search(r'<script[^>]*id="serialized-server-data"[^>]*>(.*?)</script>', html, re.S)
+    if not m:
+        return "", [], None
+    data = json.loads(m.group(1))
+    sections = []
+
+    def walk(x) -> None:
+        if isinstance(x, dict):
+            if isinstance(x.get("sections"), list):
+                sections.extend(s for s in x["sections"] if isinstance(s, dict))
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+
+    walk(data)
+    name, total, songs = "", None, []
+    for sec in sections:
+        kind = sec.get("itemKind") or ""
+        items = sec.get("items") or []
+        if kind == "containerDetailHeaderLockup" and items:
+            name = (items[0].get("title") or "").strip()
+            total = items[0].get("trackCount")
+        elif kind == "trackLockup":
+            for it in items:
+                cd = it.get("contentDescriptor") or {}
+                if cd.get("kind") not in (None, "song"):
+                    continue
+                sid = str((cd.get("identifiers") or {}).get("storeAdamID") or "")
+                artist = ", ".join(l.get("title", "") for l in it.get("subtitleLinks") or [] if l.get("title"))
+                album = ((it.get("tertiaryLinks") or [{}])[0].get("title") or "")
+                album = re.sub(r" - (Single|EP)$", "", album)
+                art = ((it.get("artwork") or {}).get("dictionary") or {}).get("url") or ""
+                art = art.replace("{w}x{h}bb.{f}", "1200x1200bb.jpg") if art else None
+                dur = it.get("duration")
+                if it.get("title"):
+                    songs.append({"source": "apple", "source_id": sid, "title": it["title"], "artist": artist,
+                                  "album": album, "duration": dur / 1000 if dur else None, "track_no": None,
+                                  "year": None, "artwork_url": art})
+    return name or "Apple Music playlist", songs, total
 
 
 def country_of(url: str | None) -> str | None:

@@ -98,7 +98,9 @@ class Hub:
                 return None, [self.apple.details(link.id, country)]
             if link.kind == "album":
                 return self.apple.album(link.id, country)
-            raise Unavailable("Apple Music playlists can't be read here: share its songs or albums instead")
+            if link.kind == "playlist":
+                return self.apple.playlist(link.url, country)
+            raise Unavailable("That Apple Music link isn't a song, album or playlist")
         return None, [{"query": link.id, "title": link.id, "artist": ""}]
 
     def run_job(self, jid: str) -> None:

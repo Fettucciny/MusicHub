@@ -55,3 +55,26 @@ def test_match_query_and_video_titles():
     assert match.split_video_title("Some Song", "Artist - Topic") == ("Some Song", "Artist")
     assert match.score({"title": "Bohemian Rhapsody", "artist": "Queen"},
                        {"title": "Bohemian Rhapsody (Remastered 2011)", "artist": "Queen"}) >= match.REVIEW
+
+
+def test_apple_playlist_page():
+    import json
+    from musichub_server.sources.apple import parse_playlist_page
+
+    def track(i, title, artist, album, ms):
+        return {"title": title, "duration": ms, "subtitleLinks": [{"title": artist}],
+                "tertiaryLinks": [{"title": album}],
+                "contentDescriptor": {"kind": "song", "identifiers": {"storeAdamID": str(i)}},
+                "artwork": {"dictionary": {"url": "https://x/a.jpg/{w}x{h}bb.{f}"}}}
+
+    data = {"data": [{"data": {"sections": [
+        {"itemKind": "containerDetailHeaderLockup", "items": [{"title": "Favorite", "trackCount": 2}]},
+        {"itemKind": "trackLockup", "items": [track(1, "晴天", "周杰伦", "叶惠美", 269000),
+                                              track(2, "Song", "Artist", "Song - Single", 180500)]},
+    ]}}]}
+    html = f'<html><script type="application/json" id="serialized-server-data">{json.dumps(data)}</script></html>'
+    name, songs, total = parse_playlist_page(html)
+    assert (name, total, len(songs)) == ("Favorite", 2, 2)
+    assert songs[0]["artist"] == "周杰伦" and songs[0]["duration"] == 269.0
+    assert songs[1]["album"] == "Song" and songs[1]["artwork_url"] == "https://x/a.jpg/1200x1200bb.jpg"
+    assert parse_playlist_page("<html></html>") == ("", [], None)
