@@ -4,10 +4,21 @@ from __future__ import annotations
 
 import hashlib
 import subprocess
+import threading
 import time
 from pathlib import Path
 
 LENGTH = 30
+# One ffmpeg per clip: the player asks for the same song several times at once (the song queued
+# next, then again on a skip, plus its own range requests), and two ffmpegs writing one file
+# broke both. The others wait for the first and get its file.
+_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+def _lock(name: str) -> threading.Lock:
+    with _locks_guard:
+        return _locks.setdefault(name, threading.Lock())
 
 
 def make(dest_dir: Path, key: str, src: str, start: float, headers: dict | None = None,
@@ -19,6 +30,13 @@ def make(dest_dir: Path, key: str, src: str, start: float, headers: dict | None 
     out = dest_dir / (hashlib.sha1(f"{key}@{start:.0f}/{length}".encode()).hexdigest()[:20] + ".m4a")
     if out.is_file() and out.stat().st_size > 0:
         return out
+    with _lock(out.name):
+        if out.is_file() and out.stat().st_size > 0:      # made while this request waited
+            return out
+        return _make(out, src, start, headers, length)
+
+
+def _make(out: Path, src: str, start: float, headers: dict | None, length: float | None) -> Path:
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y"]
     if headers:
         ua = headers.get("User-Agent")

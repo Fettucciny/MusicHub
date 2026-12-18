@@ -28,6 +28,9 @@ final class Player {
     @ObservationIgnored private var itemTrack: [ObjectIdentifier: String] = [:]
     @ObservationIgnored private var artworkCache: (String, MPMediaItemArtwork)?
     @ObservationIgnored private var artworkLoading: String?
+    @ObservationIgnored private var itemWatch: NSKeyValueObservation?
+    @ObservationIgnored private var statusWatch: [ObjectIdentifier: NSKeyValueObservation] = [:]
+    @ObservationIgnored private var shownItem: ObjectIdentifier?     // the item `index` was last matched to
     let downloads: Downloads
 
     init(downloads: Downloads) {
@@ -51,6 +54,11 @@ final class Player {
                                                queue: .main) { [weak self] note in
             let info = note.userInfo
             MainActor.assumeIsolated { self?.interrupted(info) }
+        }
+        // AVQueuePlayer moves on by itself (a song ended, or one it couldn't load was dropped):
+        // keep `index`, the title and the cover on the song actually playing
+        itemWatch = player.observe(\.currentItem, options: [.new]) { [weak self] _, _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.followPlayer() } }
         }
         setUpRemoteCommands()
     }
@@ -107,6 +115,17 @@ final class Player {
         if index + 1 < queue.count { index += 1 }
         else if repeatMode != .off { index = 0 }
         else { stopAtEnd(); return }
+        // the song after this one is usually queued already (and, from the server, maybe loaded):
+        // go on to that item rather than asking for the song again
+        let items = player.items()
+        if repeatMode != .one, items.count > 1, itemTrack[ObjectIdentifier(items[1])] == current?.id,
+           items[1].status != .failed {
+            shownItem = ObjectIdentifier(items[1])
+            forget(items[0])
+            player.advanceToNextItem()
+            begin()
+            return
+        }
         startCurrent()
     }
 
@@ -167,6 +186,18 @@ final class Player {
     // MARK: - The AVQueuePlayer behind it
 
     private func item(for track: Track) -> AVPlayerItem? {
+        guard let item = makeItem(for: track) else { return nil }
+        itemTrack[ObjectIdentifier(item)] = track.id
+        // a song that can't be loaded (the server couldn't make it, the file went away) posts no
+        // "ended" or "failed" notice: watch for it
+        statusWatch[ObjectIdentifier(item)] = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            guard item.status == .failed else { return }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.itemFailed(item) } }
+        }
+        return item
+    }
+
+    private func makeItem(for track: Track) -> AVPlayerItem? {
         let item: AVPlayerItem
         if let path = track.streamPath {
             // from the server (made on the first request: a few seconds); the next song is asked
@@ -179,13 +210,14 @@ final class Player {
             guard let url = downloads.localURL(for: track) else { return nil }
             item = AVPlayerItem(url: url)
         }
-        itemTrack[ObjectIdentifier(item)] = track.id
         return item
     }
 
     private func startCurrent(skipped: Int = 0) {
         player.removeAllItems()
         itemTrack = [:]
+        statusWatch = [:]
+        shownItem = nil
         guard let track = current, let item = item(for: track) else {
             // not on the phone (any more): the next one, but don't go round a queue of missing files
             guard skipped < queue.count, !queue.isEmpty else { stopAtEnd(); return }
@@ -194,10 +226,17 @@ final class Player {
             return
         }
         activateSession()
+        shownItem = ObjectIdentifier(item)
         player.insert(item, after: nil)
+        begin()
+    }
+
+    /// The current song's item is now first in the player: queue the next one and play.
+    private func begin() {
         refillNext()
         elapsed = 0
-        duration = track.duration ?? 0
+        duration = current?.duration ?? 0
+        activateSession()
         player.play()
         isPlaying = true
         updateNowPlaying()
@@ -206,7 +245,7 @@ final class Player {
     /// Keeps exactly one item queued after the current one (gapless).
     private func refillNext() {
         let items = player.items()
-        for extra in items.dropFirst() { player.remove(extra) }
+        for extra in items.dropFirst() { forget(extra); player.remove(extra) }
         let nextIndex: Int?
         switch repeatMode {
         case .one: nextIndex = index
@@ -218,35 +257,59 @@ final class Player {
         }
     }
 
+    private func forget(_ item: AVPlayerItem) {
+        itemTrack[ObjectIdentifier(item)] = nil
+        statusWatch[ObjectIdentifier(item)] = nil
+    }
+
     private func itemEnded(_ item: AVPlayerItem?) {
         guard let item, itemTrack[ObjectIdentifier(item)] != nil else { return }
-        itemTrack[ObjectIdentifier(item)] = nil
-        // AVQueuePlayer has already moved on to the queued item
+        forget(item)
+        // AVQueuePlayer goes on to the queued item by itself (followPlayer matches it up). With
+        // nothing queued (the queue changed meanwhile, or the next song couldn't be loaded), the
+        // next song is started here.
+        if player.items().contains(where: { itemTrack[ObjectIdentifier($0)] != nil }) { return }
         switch repeatMode {
         case .one: break
         case .all: index = queue.isEmpty ? 0 : (index + 1) % queue.count
         case .off:
             if index + 1 < queue.count { index += 1 } else { stopAtEnd(); return }
         }
-        elapsed = 0
-        duration = current?.duration ?? 0
-        // AVQueuePlayer moved on to whatever was queued; if that isn't this song (nothing was queued,
-        // or the queue changed meanwhile), start this song ourselves
-        let playing = player.currentItem.flatMap { itemTrack[ObjectIdentifier($0)] }
-        if playing == nil || playing != current?.id {
-            startCurrent()
-            return
+        startCurrent()
+    }
+
+    /// The player's current item changed. If it isn't the one `index` points at, AVQueuePlayer
+    /// went on by itself: move `index` to the song it's playing.
+    private func followPlayer() {
+        guard let item = player.currentItem, let id = itemTrack[ObjectIdentifier(item)] else { return }
+        let key = ObjectIdentifier(item)
+        guard key != shownItem else { return }
+        shownItem = key
+        if current?.id != id {
+            // the queued song is the one after `index` (or the first, going round)
+            let after = index + 1 < queue.count ? index + 1 : (repeatMode == .all ? 0 : nil)
+            if let after, queue[after].id == id { index = after }
+            else if let i = queue.firstIndex(where: { $0.id == id }) { index = i }
         }
         refillNext()
+        elapsed = 0
+        duration = current?.duration ?? 0
         updateNowPlaying()
     }
 
-    /// A file that can't be played (replaced or removed meanwhile): go on with the next song.
+    /// A song that can't be played (couldn't be loaded, or broke off): go on with the next one.
     private func itemFailed(_ item: AVPlayerItem?) {
         guard let item, itemTrack[ObjectIdentifier(item)] != nil else { return }
-        let failedCurrent = player.currentItem === item
-        itemTrack[ObjectIdentifier(item)] = nil
-        if failedCurrent { next() } else { refillNext() }
+        let wasCurrent = player.currentItem === item
+        let failedId = itemTrack[ObjectIdentifier(item)]
+        forget(item)
+        player.remove(item)
+        if let now = player.currentItem, itemTrack[ObjectIdentifier(now)] != nil {
+            if wasCurrent { followPlayer() }     // it went on to the queued song: show that one
+        } else if wasCurrent || failedId == current?.id {
+            next()                               // nothing left to go on to: start the next song
+        }
+        // a queued song that failed is left out: when this one ends, itemEnded asks for it again
     }
 
     private func stopAtEnd() {

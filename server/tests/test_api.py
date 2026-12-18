@@ -257,3 +257,16 @@ def test_search_add_and_discover(client):
     assert r.status_code == 200 and len(r.content) > 50_000
     r = client.get("/v1/listen/netease/2", headers={**H, "Range": "bytes=0-99"})
     assert r.status_code == 206 and len(r.content) == 100
+
+
+def test_same_song_asked_for_at_once(tmp_path):
+    """The player asks for the song queued next, then again on a skip: one file, both get it."""
+    from concurrent.futures import ThreadPoolExecutor
+    from musichub_server import clips
+    src = tmp_path / "song.flac"
+    tone(src, ["-c:a", "flac"])
+    with ThreadPoolExecutor(4) as pool:
+        outs = list(pool.map(lambda _: clips.make(tmp_path / "clips", "netease:7", str(src), 0.0, length=None),
+                             range(4)))
+    assert len(set(outs)) == 1 and outs[0].stat().st_size > 1000
+    assert not list((tmp_path / "clips").glob("*.part.m4a"))
