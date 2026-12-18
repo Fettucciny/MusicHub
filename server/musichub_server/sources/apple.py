@@ -19,7 +19,11 @@ API = "https://itunes.apple.com/lookup"
 # where it has a translation: the US store calls 胡大墙 "Daqiang Hu", the China store calls Frank
 # Sinatra 弗兰克・辛纳特拉. Asking the song's own store and these, the name most of them agree on is
 # the original (translations differ from store to store); a tie keeps the song's own store's name.
-NAME_STORES = ("cn", "jp", "kr")
+# Chinese songs are the exception: Japan and Korea show their artists' English names too ("Jay
+# Chou"), so when the China and Taiwan stores agree on a Chinese name (simplified and traditional
+# share most characters: 周杰伦 / 周杰倫), the China store's name is kept.
+NAME_STORES = ("cn", "tw", "jp", "kr")
+CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]")
 
 
 def _cand(r: dict) -> dict:
@@ -59,12 +63,15 @@ class Apple:
                     continue
                 for row in rows:
                     if row.get("wrapperType") == "track":
-                        seen.setdefault(str(row.get("trackId")), []).append(_cand(row))
+                        seen.setdefault(str(row.get("trackId")), []).append({**_cand(row), "_store": store})
         found = {}
         for tid, versions in seen.items():
             song = dict(versions[0])
             for field in ("title", "artist", "album"):
-                song[field] = _vote([v[field] for v in versions])
+                by_store = {v["_store"]: v[field] for v in versions}
+                cn, tw = by_store.get("cn", ""), by_store.get("tw", "")
+                song[field] = cn if _same_chinese(cn, tw) else _vote([v[field] for v in versions])
+            song.pop("_store", None)
             found[tid] = song
         return found
 
@@ -172,3 +179,11 @@ def _vote(names: list[str]) -> str:
     if not names:
         return ""
     return max(names, key=lambda n: (names.count(n), -names.index(n)))
+
+
+def _same_chinese(a: str, b: str) -> bool:
+    """Both written in CJK and mostly the same characters (simplified vs traditional of one name)."""
+    ca, cb = set(CJK.findall(a or "")), set(CJK.findall(b or ""))
+    if not ca or not cb:
+        return False
+    return len(ca & cb) / max(len(ca), len(cb)) >= 0.5
