@@ -17,7 +17,7 @@ struct PlayerCard: View {
                 VStack(spacing: 0) {
                     NowPlayingView(inCard: true,
                                    // what's left for the cover once the names, buttons and lyrics fit
-                                   coverSize: max(140, min(geo.size.width - 48, geo.size.height - 480)))
+                                   coverSize: max(140, min(geo.size.width - 48, geo.size.height - 430)))
                         .frame(height: geo.size.height)
                     PlayerExtras()
                         .padding(.horizontal, 20)

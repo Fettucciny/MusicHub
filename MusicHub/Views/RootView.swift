@@ -45,9 +45,10 @@ struct RootView: View {
             // the player card, flown out of the rail over everything (the tab bar too)
             GeometryReader { geo in
                 // a wide screen (iPhone Duo's inner display): a card of phone size by the right edge,
-                // not the whole screen; clear of the status bar, which sits over the right side there
+                // not the whole screen; clear of the status bar, which sits over the right side there.
+                // A phone screen: a shorter card beside the side bar (or the rail), which stays in view.
                 let wide = geo.size.width > 520
-                ZStack(alignment: wide ? .trailing : .center) {
+                ZStack(alignment: .trailing) {
                     if showPlayer {
                         // a tap anywhere outside the card puts it away
                         Color.black.opacity(wide ? 0.35 : 0.45)
@@ -59,15 +60,16 @@ struct RootView: View {
                     if showPlayer {
                         PlayerCard { closeCard() }
                             .frame(maxWidth: wide ? 430 : .infinity,
-                                   maxHeight: wide ? min(geo.size.height - 56, 880) : .infinity)
-                            .padding(.horizontal, wide ? 24 : 10)
-                            .padding(.top, wide ? 44 : 6)
-                            .padding(.bottom, wide ? 12 : 6)
+                                   maxHeight: wide ? min(geo.size.height - 56, 880) : min(geo.size.height * 0.85, 700))
+                            .padding(.leading, wide ? 24 : 12)
+                            .padding(.trailing, wide ? 24 : 74)
+                            .padding(.top, wide ? 44 : 0)
+                            .padding(.bottom, wide ? 12 : 0)
                             .transition(.flyOut)
                             .zIndex(1)
                     }
                 }
-                .frame(width: geo.size.width, height: geo.size.height, alignment: wide ? .trailing : .center)
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .trailing)
             }
         }
     }
