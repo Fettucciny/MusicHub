@@ -40,12 +40,7 @@ struct RootView: View {
             Tab("Settings", systemImage: "gear") { SettingsView().playerRail { showPlayer = true } }
                 .badge(library.needsAttention.count)
         }
-        // wide screens show the tabs as a sidebar, with the player at its foot (no rail there)
-        .tabViewStyle(.sidebarAdaptable)
-        .defaultAdaptableTabBarPlacement(.sidebar)
-        .tabViewSidebarBottomBar {
-            if player.current != nil { SidebarPlayer { showPlayer = true } }
-        }
+        .environment(\.openPlayer, OpenPlayer { showPlayer = true })
         .sheet(isPresented: $showPlayer) { NowPlayingView() }
     }
 }
@@ -57,17 +52,55 @@ extension View {
     }
 }
 
-/// Makes room for the rail at the right edge (the tab's lists end before it). Not on a wide
-/// screen: there the player is in the sidebar.
+/// Opens Now Playing (the sheet is RootView's).
+struct OpenPlayer {
+    let action: () -> Void
+    func callAsFunction() { action() }
+}
+
+extension EnvironmentValues {
+    @Entry var openPlayer = OpenPlayer {}
+}
+
+/// Whether the system puts bars on the side here (iPhone Duo: the outer display, and the inner one
+/// in landscape). Then the player's buttons go into that bar (PlayerBarItems) instead of the rail.
+struct VerticalBarProbe: ViewModifier {
+    let changed: (Bool) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27.1, *) {
+            content.modifier(VerticalBarProbe271(changed: changed))
+        } else {
+            content
+        }
+    }
+}
+
+@available(iOS 27.1, *)
+private struct VerticalBarProbe271: ViewModifier {
+    @Environment(\.toolbarVerticalEdge) private var edge
+    let changed: (Bool) -> Void
+
+    func body(content: Content) -> some View {
+        let vertical = edge.map { _ in true } ?? false
+        content
+            .onAppear { changed(vertical) }
+            .onChange(of: vertical) { changed(vertical) }
+    }
+}
+
+/// Makes room for the rail at the right edge (the tab's lists end before it). Not where the system
+/// has a vertical bar (iPhone Duo): the player's buttons are in that bar then.
 struct PlayerRailSpace: ViewModifier {
     @Environment(Player.self) private var player
-    @Environment(\.horizontalSizeClass) private var width
+    @State private var systemBar = false
     let open: () -> Void
 
     func body(content: Content) -> some View {
         content
+            .modifier(VerticalBarProbe { systemBar = $0 })
             .safeAreaInset(edge: .trailing, spacing: 0) {
-                if player.current != nil && width != .regular {
+                if player.current != nil && !systemBar {
                     PlayerRail(open: open)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
@@ -130,46 +163,60 @@ struct PlayerRail: View {
     }
 }
 
-/// The player at the foot of the sidebar (wide screens): cover, names, progress and the buttons.
-struct SidebarPlayer: View {
-    @Environment(Player.self) private var player
-    let open: () -> Void
+extension View {
+    /// The player's buttons as items of the system's vertical bar, where there is one (iPhone Duo).
+    /// Put inside a NavigationStack, on its first screen.
+    func playerBarItems() -> some View {
+        modifier(PlayerBarItems())
+    }
+}
 
-    var body: some View {
-        if let track = player.current {
-            VStack(spacing: 10) {
-                Button(action: open) {
-                    ArtworkView(name: track.artwork, size: 150, corner: 12)
-                        .id(track.id).transition(.scale(scale: 0.8).combined(with: .opacity))
+struct PlayerBarItems: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 27.1, *) {
+            content.modifier(PlayerBarItems271())
+        } else {
+            content
+        }
+    }
+}
+
+@available(iOS 27.1, *)
+private struct PlayerBarItems271: ViewModifier {
+    @Environment(Player.self) private var player
+    @Environment(\.openPlayer) private var open
+    @Environment(\.toolbarVerticalEdge) private var edge
+
+    func body(content: Content) -> some View {
+        let vertical = edge.map { _ in true } ?? false
+        content.toolbar {
+            if vertical, let track = player.current {
+                ToolbarItem(placement: .bottomBar) {
+                    Button { open() } label: {
+                        ArtworkView(name: track.artwork, size: 30, corner: 6).id(track.id)
+                    }
+                    .accessibilityLabel("Now playing: \(track.title)")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Now playing: \(track.title)")
-                VStack(spacing: 2) {
-                    Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Text(track.displayArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                .id("names" + track.id).transition(.push(from: .bottom))
-                ProgressView(value: player.duration > 0 ? min(1, player.elapsed / player.duration) : 0)
-                    .tint(.accentColor)
-                    .frame(width: 150)
-                HStack(spacing: 30) {
+                .axisBehavior(.verticalPreferred)
+                ToolbarItem(placement: .bottomBar) {
                     Button { player.previous() } label: { Image(systemName: "backward.fill") }
                         .accessibilityLabel("Previous")
+                }
+                .axisBehavior(.verticalPreferred)
+                ToolbarItem(placement: .bottomBar) {
                     Button { player.togglePlay() } label: {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.title)
                             .contentTransition(.symbolEffect(.replace))
                     }
                     .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+                }
+                .axisBehavior(.verticalPreferred)
+                ToolbarItem(placement: .bottomBar) {
                     Button { player.next() } label: { Image(systemName: "forward.fill") }
                         .accessibilityLabel("Next")
                 }
-                .font(.title3)
-                .buttonStyle(.plain)
+                .axisBehavior(.verticalPreferred)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
-            .animation(.snappy, value: track.id)
         }
     }
 }

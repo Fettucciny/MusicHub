@@ -74,6 +74,7 @@ struct SettingsView: View {
             }
             .themed()
             .navigationTitle("Settings")
+            .playerBarItems()
             .task { await load() }
             .refreshable { await load() }
             .confirmationDialog("Remove all downloaded songs? They download again automatically.",

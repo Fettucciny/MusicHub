@@ -45,6 +45,7 @@ struct ForYouView: View {
                 }
             }
             .navigationTitle("For You")
+            .playerBarItems()
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: "Songs, artists, or a link")
             .searchSuggestions { suggestions }

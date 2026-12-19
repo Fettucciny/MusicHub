@@ -26,6 +26,7 @@ struct LibraryView: View {
             .listStyle(.plain)
             .themed()
             .navigationTitle("Library")
+            .playerBarItems()
             .searchable(text: $filter, prompt: "Songs, artists, albums")
             .refreshable { await library.sync() }
             .toolbar {
