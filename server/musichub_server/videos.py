@@ -22,7 +22,8 @@ OFFICIAL = ("official", "官方", " mv", "mv)", "mv]", "mv】", "m/v", "music vi
 # not the song's video: karaoke, covers, lyric videos, live, other versions (unless the song is one)
 NOT_IT = ("伴奏", "karaoke", "ktv", "cover", "翻唱", "lyric", "歌词", "歌詞", "reaction", "drum", "piano", "guitar",
           "live", "现场", "現場", "remix", "instrumental", "合唱", "四语", "8d", "sped up", "slowed", "nightcore",
-          "tutorial", "教学", "教學", "dance practice", "fancam", "直拍", "伴唱", "抖音", "1 hour", "1小时")
+          "tutorial", "教学", "教學", "dance practice", "fancam", "直拍", "伴唱", "抖音", "1 hour", "1小时",
+          "just dance", "原唱", "音频", "音頻", "audio", "teaser", "trailer", "preview", "shorts", "#")
 
 _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
@@ -73,6 +74,8 @@ def find(youtube, title: str, artist: str, duration: float | None) -> dict | Non
             if singer and singer not in _n(raw) and singer not in _n(channel):
                 continue
         length = r.get("duration_seconds") or youtube_seconds(r.get("duration"))
+        if duration and length and length < duration * 0.6:
+            continue                                       # a clip or a short, not the video
         off_by = abs((length or 0) - duration) if duration and length else 60
         rank = (0 if official else 1, len(_n(raw)) - len(name), off_by)
         if best_rank is None or rank < best_rank:
