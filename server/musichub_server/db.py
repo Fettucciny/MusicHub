@@ -59,6 +59,11 @@ class Database:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.executescript(SCHEMA)
             self._conn.execute("INSERT OR IGNORE INTO meta VALUES ('rev', '0')")
+            # added later: a Bilibili video's episodes to choose from, and the ones chosen (JSON)
+            have = {r[1] for r in self._conn.execute("PRAGMA table_info(jobs)")}
+            for col in ("choices", "chosen"):
+                if col not in have:
+                    self._conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} TEXT")
 
     # ---- plumbing -------------------------------------------------------------------------
     def q(self, sql: str, args: Iterable[Any] = ()) -> list[sqlite3.Row]:

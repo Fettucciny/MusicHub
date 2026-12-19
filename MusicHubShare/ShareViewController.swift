@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// "Share → MusicHub" from YouTube, YouTube Music, NetEase, Apple Music (or anything with a
+/// "Share → MusicHub" from YouTube, YouTube Music, NetEase, Apple Music, Bilibili (or anything with a
 /// link): sends the link to the server, optionally into a playlist, then closes.
 final class ShareViewController: UIViewController {
     override func viewDidLoad() {
@@ -21,7 +21,7 @@ final class ShareViewController: UIViewController {
 @MainActor
 @Observable
 final class ShareModel {
-    enum Phase { case loading, ready, sending, sent, failed(String) }
+    enum Phase { case loading, ready, sending, choose(Job), sent, failed(String) }
 
     var phase = Phase.loading
     var url: String?
@@ -61,14 +61,35 @@ final class ShareModel {
         Task {
             do {
                 let api = try API()
-                _ = try await api.share(url: url, text: text, playlistId: playlistId,
-                                        newPlaylist: playlistId == nil ? makePlaylist : false)
-                phase = .sent
-                try? await Task.sleep(for: .seconds(0.9))
-                close()
+                var job = try await api.share(url: url, text: text, playlistId: playlistId,
+                                              newPlaylist: playlistId == nil ? makePlaylist : false)
+                // a Bilibili video may have several episodes: wait for the server to read it, and
+                // if it has, pick the episode here (else it waits in Activity)
+                if isBilibili {
+                    let end = Date().addingTimeInterval(15)
+                    while ["queued", "running"].contains(job.status), Date() < end {
+                        try? await Task.sleep(for: .seconds(0.7))
+                        if let fresh = try? await api.job(job.id) { job = fresh }
+                    }
+                    if job.status == "choose" { phase = .choose(job); return }
+                }
+                finished()
             } catch {
                 phase = .failed(error.localizedDescription)
             }
+        }
+    }
+
+    var isBilibili: Bool {
+        let s = (url ?? "") + " " + (text ?? "")
+        return ["bilibili.com", "b23.tv", "bili2233.cn", "bili22.cn", "bili33.cn", "bili23.cn"].contains { s.contains($0) }
+    }
+
+    func finished() {
+        phase = .sent
+        Task {
+            try? await Task.sleep(for: .seconds(0.9))
+            close()
         }
     }
 
@@ -80,6 +101,18 @@ struct ShareView: View {
 
     var body: some View {
         NavigationStack {
+            if case .choose(let job) = model.phase {
+                EpisodePicker(job: job) { model.finished() }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Later") { model.close() } }
+                    }
+            } else {
+                form
+            }
+        }
+    }
+
+    private var form: some View {
             Form {
                 Section {
                     Text(model.url ?? model.text ?? "…").font(.callout).lineLimit(4).foregroundStyle(.secondary)
@@ -91,6 +124,8 @@ struct ShareView: View {
                     Text(message).foregroundStyle(.red)
                 case .sent:
                     Label("Sent. MusicHub is getting it.", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                case .choose:
+                    EmptyView()
                 case .ready, .sending:
                     Section("Add to") {
                         Picker("Playlist", selection: $model.playlistId) {
@@ -112,7 +147,6 @@ struct ShareView: View {
                         .disabled(!isReady)
                 }
             }
-        }
     }
 
     private var isReady: Bool {

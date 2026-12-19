@@ -90,14 +90,43 @@ class FakeYouTube:
         return Downloaded(path, "m4a")
 
 
+class FakeBilibili:
+    """Bilibili's API answers, from two videos: one with a single episode, one with three."""
+    from musichub_server.sources.bilibili import Bilibili as _Real
+    candidate = _Real.candidate
+    details = _Real.details
+    enabled = True
+
+    def __init__(self):
+        self.cfg = None
+
+    def resolve_short(self, url):
+        return "https://www.bilibili.com/video/BV1multi0000?p=2&share_source=copy"
+
+    def video(self, vid):
+        one = {"page": 1, "part": "", "duration": 2}
+        if vid == "BV1single000":
+            return {"bvid": vid, "title": "周杰伦 - 晴天 (Live)", "owner": "uploader", "pic": None, "year": 2020,
+                    "duration": 2, "pages": [one]}
+        return {"bvid": vid, "title": "演唱会全场", "owner": "Band", "pic": None, "year": 2021, "duration": 6,
+                "pages": [{"page": 1, "part": "开场", "duration": 2}, {"page": 2, "part": "第二首歌", "duration": 2},
+                          {"page": 3, "part": "安可", "duration": 2}]}
+
+    def download(self, cand, dest):
+        path = dest.with_suffix(".m4a")
+        tone(path, ["-c:a", "aac", "-b:a", "128k"])
+        return Downloaded(path, "m4a")
+
+
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(lyrics, "lrclib", lambda *a, **k: None)
+    monkeypatch.setattr(lyrics, "lrclib", lambda *a, **k: (None, None))
     cfg = config.Config(token=TOKEN, data_dir=tmp_path / "data", music_dir=tmp_path / "music",
                         netease_api="http://fake", netease_cookie_file=tmp_path / "c.txt",
                         youtube_cookies=tmp_path / "y.txt", pot_provider="", workers=1)
     db = Database(cfg.db_path)
-    hub = Hub(cfg, db, netease=FakeNetEase(), youtube=FakeYouTube(), apple=object(), start_workers=False)
+    hub = Hub(cfg, db, netease=FakeNetEase(), youtube=FakeYouTube(), apple=object(), start_workers=False,
+              bilibili=FakeBilibili())
     with TestClient(create_app(cfg, hub)) as c:
         c.hub = hub
         yield c
@@ -296,3 +325,36 @@ def test_for_you_starts_quickly(client):
     hub.netease.stream = lambda sid: (_ for _ in ()).throw(AssertionError("asked the source again"))
     r = client.get("/v1/listen/netease/2", headers=H)
     assert r.status_code == 200 and r.headers["content-type"] == "audio/mpeg"      # NetEase's MP3, as it was
+
+
+
+def wait_job(client, jid, status, timeout=30):
+    end = time.time() + timeout
+    while time.time() < end:
+        job = client.get(f"/v1/jobs/{jid}", headers=H).json()
+        if job["status"] == status:
+            return job
+        time.sleep(0.2)
+    raise AssertionError(f"job stayed {job['status']}: {job}")
+
+
+def test_bilibili_video_and_episodes(client):
+    """A video is its audio track; a video with episodes waits until one is picked."""
+    j = client.post("/v1/share", headers=H, json={"text": "【晴天】 https://www.bilibili.com/video/BV1single000/"}).json()
+    wait_job(client, j["id"], "done")
+    lib = wait(client, lambda l: any(t["status"] == "ready" for t in l["tracks"]))
+    t = lib["tracks"][0]
+    assert (t["source"], t["source_id"], t["title"], t["artist"]) == ("bilibili", "BV1single000", "晴天 (Live)", "周杰伦")
+
+    j = client.post("/v1/share", headers=H, json={"url": "https://b23.tv/abc"}).json()
+    job = wait_job(client, j["id"], "choose")
+    assert job["title"] == "演唱会全场" and job["choices"]["linked"] == 2
+    assert [p["part"] for p in job["choices"]["pages"]] == ["开场", "第二首歌", "安可"]
+    assert client.post(f"/v1/jobs/{j['id']}/choose", headers=H, json={"pages": []}).status_code == 400
+    r = client.post(f"/v1/jobs/{j['id']}/choose", headers=H, json={"pages": [2]})
+    assert r.status_code == 200
+    wait_job(client, j["id"], "done")
+    lib = wait(client, lambda l: sum(t["status"] == "ready" for t in l["tracks"]) == 2)
+    t = next(t for t in lib["tracks"] if t["source_id"] == "BV1multi0000_p2")
+    assert (t["title"], t["artist"], t["album"]) == ("第二首歌", "Band", "演唱会全场")
+    assert client.post(f"/v1/jobs/{j['id']}/choose", headers=H, json={"pages": [3]}).status_code == 409

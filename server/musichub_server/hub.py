@@ -16,6 +16,7 @@ from .db import Database
 from .sources import Unavailable
 from . import align, clips
 from .sources.apple import Apple, country_of
+from .sources.bilibili import Bilibili
 from .sources.netease import NetEase
 from .sources.youtube import YouTube
 
@@ -24,11 +25,12 @@ log = logging.getLogger("musichub")
 
 class Hub:
     def __init__(self, cfg: Config, db: Database, netease: NetEase | None = None, youtube: YouTube | None = None,
-                 apple: Apple | None = None, start_workers: bool = True):
+                 apple: Apple | None = None, start_workers: bool = True, bilibili: Bilibili | None = None):
         self.cfg, self.db = cfg, db
         self.netease = netease or NetEase(cfg)
         self.youtube = youtube or YouTube(cfg)
         self.apple = apple or Apple()
+        self.bilibili = bilibili or Bilibili(cfg)
         self.pool = ThreadPoolExecutor(max_workers=max(1, cfg.workers), thread_name_prefix="musichub")
         self._busy: set[str] = set()
         self._lock = threading.Lock()
@@ -128,9 +130,25 @@ class Hub:
         return jid
 
     # ---- jobs: link -> wanted songs ---------------------------------------------------------
-    def resolve(self, link: links.Link) -> tuple[str | None, list[dict]]:
+    def resolve(self, link: links.Link, chosen: list[int] | None = None) -> tuple[str | None, list[dict]]:
         """(playlist name for a list, the songs wanted). Song dicts carry the shared item's
-        source and id, so a song already on that source can be taken as it is."""
+        source and id, so a song already on that source can be taken as it is. A Bilibili video
+        with several episodes raises ChooseEpisode until `chosen` says which."""
+        if link.source == "bilibili":
+            if link.kind == "short":
+                target = links.parse(self.bilibili.resolve_short(link.id))
+                if not target or target.source != "bilibili" or target.kind != "video":
+                    raise Unavailable("can't open this Bilibili short link")
+                link = target
+            v = self.bilibili.video(link.id)
+            if len(v["pages"]) <= 1:
+                return None, [self.bilibili.candidate(v)]
+            if not chosen:
+                raise ChooseEpisode(v, link.part)
+            picked = [self.bilibili.candidate(v, p) for p in chosen if any(x["page"] == p for x in v["pages"])]
+            if not picked:
+                raise Unavailable("none of those episodes is in the video")
+            return (v["title"] if len(picked) > 1 else None), picked
         if link.source == "netease" and link.kind == "short":
             target = links.parse(self.netease.resolve_short(link.id))
             if not target or target.kind == "short":
@@ -167,7 +185,15 @@ class Hub:
             self.db.update_job(jid, status="failed", message="That isn't a song or playlist link MusicHub knows")
             return
         try:
-            list_name, wanted = self.resolve(link)
+            chosen = json.loads(job["chosen"]) if job["chosen"] else None
+            list_name, wanted = self.resolve(link, chosen)
+        except ChooseEpisode as c:
+            # which episode is the song: the user picks in the app (POST /v1/jobs/{id}/choose)
+            self.db.update_job(jid, status="choose", title=c.video["title"],
+                               message=f"{len(c.video['pages'])} episodes: pick the one you want",
+                               choices=json.dumps({"pages": c.video["pages"], "linked": c.linked,
+                                                   "artwork_url": c.video["pic"]}, ensure_ascii=False))
+            return
         except Unavailable as e:
             self.db.update_job(jid, status="failed", message=str(e))
             return
@@ -192,9 +218,14 @@ class Hub:
                                                                if len(wanted) - added else "")
         self.db.update_job(jid, status="done", message=msg, title=title, total=len(wanted), playlist_id=pid)
 
+    def choose(self, jid: str, pages: list[int]) -> None:
+        """The episodes picked for a shared Bilibili video: add them."""
+        self.db.update_job(jid, chosen=json.dumps(sorted(set(pages))), status="queued", message="Adding…")
+        self.pool.submit(self._safe, self.run_job, jid)
+
     # ---- tracks: match, download, tag -------------------------------------------------------
     def _client(self, source: str):
-        return self.netease if source == "netease" else self.youtube
+        return {"netease": self.netease, "bilibili": self.bilibili}.get(source, self.youtube)
 
     # ---- clips: 30 s to compare versions by ear -------------------------------------------
     def listen(self, source: str, source_id: str) -> Path:
@@ -256,7 +287,7 @@ class Hub:
         # a YouTube video is fetched as itself through YouTube Music first (the same video id, but
         # Premium's 256k stream), then as a plain video
         first = {"netease": ["netease"], "ytmusic": ["ytmusic", "youtube"],
-                 "youtube": ["ytmusic", "youtube"]}.get(src, [])
+                 "youtube": ["ytmusic", "youtube"], "bilibili": ["bilibili"]}.get(src, [])
         return first + [s for s in order if s not in first]
 
     def find(self, source: str, want: dict, named: dict | None = None) -> tuple[dict | None, float]:
@@ -521,3 +552,11 @@ def _audio_ext(url: str) -> str | None:
     from urllib.parse import urlparse
     ext = Path(urlparse(url).path).suffix.lower().lstrip(".")
     return ext if ext in ("mp3", "m4a") else None
+
+
+class ChooseEpisode(Exception):
+    """A Bilibili video with several episodes: which one is the song is the user's to say."""
+
+    def __init__(self, video: dict, linked: int | None):
+        super().__init__(video["title"])
+        self.video, self.linked = video, linked

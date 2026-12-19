@@ -76,6 +76,21 @@ struct Job: Codable, Identifiable, Hashable, Sendable {
     var total: Int
     var createdAt: Double
     var updatedAt: Double
+    /// A shared Bilibili video with several episodes, while the user picks (status "choose").
+    var choices: EpisodeChoices?
+}
+
+struct EpisodeChoices: Codable, Hashable, Sendable {
+    var pages: [Episode]
+    var linked: Int?            // the episode the shared link was on
+    var artworkUrl: String?
+}
+
+struct Episode: Codable, Hashable, Sendable, Identifiable {
+    var id: Int { page }
+    let page: Int
+    let part: String
+    let duration: Double?
 }
 
 struct PlaylistSummary: Codable, Identifiable, Hashable, Sendable {
@@ -169,6 +184,7 @@ enum Source {
         case "ytmusic": "music.note"
         case "youtube": "play.rectangle.fill"
         case "apple": "apple.logo"
+        case "bilibili": "tv"
         default: "music.note"
         }
     }
@@ -178,6 +194,7 @@ enum Source {
         case "ytmusic": "YouTube Music"
         case "youtube": "YouTube"
         case "apple": "Apple Music"
+        case "bilibili": "Bilibili"
         default: id
         }
     }

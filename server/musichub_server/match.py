@@ -101,6 +101,17 @@ def split_video_title(title: str, channel: str = "") -> tuple[str, str]:
     for sep in (" - ", " – ", " — ", " | ", "-"):
         if sep in t:
             left, right = t.split(sep, 1)
-            return re.sub(r"\s+", " ", right).strip(" -|()[]"), left.strip()
+            return _trim(right), left.strip()
     artist = re.sub(r"\s*-\s*topic$", "", channel or "", flags=re.I).replace("VEVO", "").strip()
-    return re.sub(r"\s+", " ", t).strip(" -|()[]"), artist
+    return _trim(t), artist
+
+
+def _trim(text: str) -> str:
+    """Spaces and separators off the ends, and a bracket left on its own there ("(Live)" stays)."""
+    t = re.sub(r"\s+", " ", text).strip(" -|")
+    for o, c in ("()", "[]"):
+        if t.startswith(o) and t.count(o) > t.count(c):
+            t = t[1:]
+        if t.endswith(c) and t.count(c) > t.count(o):
+            t = t[:-1]
+    return t.strip(" -|")

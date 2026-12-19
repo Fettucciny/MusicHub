@@ -8,14 +8,16 @@ from urllib.parse import parse_qs, urlparse
 
 URL_RE = re.compile(r"https?://[^\s<>\"'，。（）()【】]+", re.I)
 SHORT_HOSTS = {"163cn.tv", "y.music.163.com", "163.lu"}
+BILI_SHORT = {"b23.tv", "bili2233.cn", "bili22.cn", "bili33.cn", "bili23.cn"}
 
 
 @dataclass
 class Link:
-    source: str          # netease, ytmusic, youtube, apple, text
-    kind: str            # song, playlist, album, query
+    source: str          # netease, ytmusic, youtube, apple, bilibili, text
+    kind: str            # song, playlist, album, video, short, query
     id: str              # the item id at the source, or the search text
     url: str | None = None
+    part: int | None = None     # Bilibili: the episode (分P) the link was on
 
 
 def first_url(text: str) -> str | None:
@@ -64,6 +66,17 @@ def parse(url_or_text: str) -> Link | None:
         return None
     if host in SHORT_HOSTS:
         return Link("netease", "short", url, url)
+
+    if host == "bilibili.com" or host.endswith(".bilibili.com"):
+        m = re.search(r"/video/(BV[0-9A-Za-z]{10}|av\d+)", u.path, re.I)
+        if not m:
+            return None
+        vid = m.group(1)
+        vid = "av" + vid[2:] if vid.lower().startswith("av") else "BV" + vid[2:]
+        p = (qs.get("p") or [""])[0]
+        return Link("bilibili", "video", vid, url, int(p) if p.isdigit() else None)
+    if host in BILI_SHORT:
+        return Link("bilibili", "short", url, url)
 
     if host in ("music.apple.com", "itunes.apple.com", "geo.music.apple.com"):
         if "i" in qs:

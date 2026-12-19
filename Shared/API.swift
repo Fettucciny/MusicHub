@@ -85,5 +85,12 @@ struct API: Sendable {
 
     func playlists() async throws -> [PlaylistSummary] { try await get("v1/playlists") }
 
+    func job(_ id: String) async throws -> Job { try await get("v1/jobs/\(id)") }
+
+    /// The episodes of a shared Bilibili video to add.
+    func choose(job id: String, pages: [Int]) async throws -> Job {
+        try await call("POST", "v1/jobs/\(id)/choose", json: ["pages": pages])
+    }
+
     func status() async throws -> ServerStatus { try await get("v1/status") }
 }

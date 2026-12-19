@@ -7,6 +7,7 @@ struct ActivityView: View {
     @Environment(Downloads.self) private var downloads
     @State private var jobs: [Job] = []
     @State private var reviewing: Track?
+    @State private var picking: Job?
 
     var body: some View {
         NavigationStack {
@@ -52,6 +53,10 @@ struct ActivityView: View {
                                 Text(job.title ?? job.url ?? job.text ?? "").lineLimit(1)
                             }
                             if let m = job.message { Text(m).font(.caption).foregroundStyle(.secondary) }
+                            if job.status == "choose" {
+                                Button("Pick the episode") { picking = job }
+                                    .font(.callout.weight(.medium)).buttonStyle(.bordered).padding(.top, 4)
+                            }
                         }
                     }
                 }.listRowBackground(Theme.row)
@@ -62,6 +67,15 @@ struct ActivityView: View {
             .task { await load() }
             .task(id: library.rev) { await loadJobs() }
             .sheet(item: $reviewing) { ReviewView(track: $0) }
+            .sheet(item: $picking) { job in
+                NavigationStack {
+                    EpisodePicker(job: job) {
+                        picking = nil
+                        Task { await loadJobs() }
+                    }
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Later") { picking = nil } } }
+                }
+            }
         }
     }
 
@@ -91,7 +105,8 @@ struct ActivityView: View {
     }
 
     private func icon(_ s: String) -> String {
-        ["queued": "clock", "running": "arrow.triangle.2.circlepath", "done": "checkmark.circle", "failed": "xmark.octagon"][s] ?? "circle"
+        ["queued": "clock", "running": "arrow.triangle.2.circlepath", "done": "checkmark.circle", "failed": "xmark.octagon",
+         "choose": "list.number"][s] ?? "circle"
     }
 }
 

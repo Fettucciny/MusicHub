@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hmac
+import json
 import logging
 from pathlib import Path
 
@@ -24,6 +25,10 @@ class ShareIn(BaseModel):
     text: str | None = None
     playlist_id: str | None = None
     new_playlist: bool | None = None     # a shared playlist/album becomes a playlist (default yes)
+
+
+class ChooseIn(BaseModel):
+    pages: list[int]
 
 
 class AddIn(BaseModel):
@@ -98,6 +103,19 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
     @app.get("/v1/jobs", dependencies=[v1])
     def jobs(limit: int = 30):
         return [job_json(j) for j in db.q("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,))]
+
+    @app.post("/v1/jobs/{jid}/choose", dependencies=[v1])
+    def choose(jid: str, body: ChooseIn):
+        """A shared Bilibili video with several episodes: the ones to add."""
+        row = db.job(jid)
+        if not row:
+            raise HTTPException(404, "no such job")
+        if row["status"] != "choose":
+            raise HTTPException(409, "this share isn't waiting for a choice")
+        if not body.pages:
+            raise HTTPException(400, "pick at least one episode")
+        hub.choose(jid, body.pages)
+        return job_json(db.job(jid))
 
     @app.get("/v1/jobs/{jid}", dependencies=[v1])
     def job(jid: str):
@@ -305,5 +323,8 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
 
 
 def job_json(row) -> dict:
-    return {k: row[k] for k in ("id", "url", "text", "playlist_id", "status", "message", "title", "total",
-                                "created_at", "updated_at")}
+    out = {k: row[k] for k in ("id", "url", "text", "playlist_id", "status", "message", "title", "total",
+                               "created_at", "updated_at")}
+    # a Bilibili video's episodes, while the user picks: {pages: [{page, part, duration}], linked, artwork_url}
+    out["choices"] = json.loads(row["choices"]) if row["status"] == "choose" and row["choices"] else None
+    return out
