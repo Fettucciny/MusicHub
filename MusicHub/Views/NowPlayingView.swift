@@ -184,8 +184,11 @@ struct NowPlayingView: View {
                             .font(.title3.weight(.semibold))
                             .foregroundStyle(line.id == now ? .primary : .secondary)
                             .opacity(!timed || line.id == now ? 1 : 0.55)
-                            .scaleEffect(line.id == now ? 1.03 : 1, anchor: .leading)
-                            .animation(.easeOut(duration: 0.25), value: now)
+                            // the line being sung: a little larger, with a soft glow behind it
+                            .shadow(color: .white.opacity(line.id == now ? 0.45 : 0), radius: 12)
+                            .shadow(color: .white.opacity(line.id == now ? 0.25 : 0), radius: 4)
+                            .scaleEffect(line.id == now ? 1.08 : 1, anchor: .leading)
+                            .animation(.easeOut(duration: 0.3), value: now)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                             .id(line.id)
