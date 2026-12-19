@@ -7,6 +7,7 @@ import logging
 import os
 import shutil
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -34,6 +35,7 @@ class Hub:
         self.pool = ThreadPoolExecutor(max_workers=max(1, cfg.workers), thread_name_prefix="musichub")
         self._busy: set[str] = set()
         self._lock = threading.Lock()
+        self._song_lyrics: dict = {}     # lyrics of songs not in the library, by song (song_lyrics)
         for d in (cfg.data_dir, cfg.music_dir, cfg.phone_dir, cfg.art_dir, self.tmp_dir):
             d.mkdir(parents=True, exist_ok=True)
         self.start_workers = start_workers
@@ -428,6 +430,20 @@ class Hub:
         except Unavailable:
             return None
         return cand["source_id"] if cand and sc >= match.AUTO_ACCEPT else None
+
+    def song_lyrics(self, meta: dict) -> str | None:
+        """Lyrics for a song that isn't in the library (played from For You or Search): from its
+        NetEase page, or the same song on NetEase, then LRCLIB, then YouTube Music. Kept a day."""
+        key = (meta.get("source"), meta.get("source_id"), meta.get("title"), meta.get("artist"))
+        hit = self._song_lyrics.get(key)
+        if hit and time.time() - hit[0] < 86400:
+            return hit[1]
+        src, sid = meta.get("source"), meta.get("source_id")
+        netease_id = sid if src == "netease" and sid else self._netease_twin(meta)
+        video = sid if src in ("youtube", "ytmusic") else None
+        text = lyrics.find(meta, netease_id, self.netease, self.youtube, video)
+        self._song_lyrics[key] = (time.time(), text)
+        return text
 
     def find_lyrics(self, tid: str) -> str | None:
         """Look for (better) lyrics again; keep and return them. Synced ones replace plain ones."""

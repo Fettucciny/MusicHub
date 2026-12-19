@@ -281,6 +281,16 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
         except (LookupError, Unavailable) as e:
             raise HTTPException(404, str(e))
 
+    @app.get("/v1/lyrics", dependencies=[v1], response_class=PlainTextResponse)
+    def song_lyrics(source: str | None = None, source_id: str | None = None, title: str = "",
+                    artist: str = "", album: str = "", duration: float | None = None):
+        """Lyrics for a song played without adding it ("" when none are found)."""
+        if not title:
+            raise HTTPException(400, "give title and artist")
+        meta = {"source": source, "source_id": source_id, "title": title, "artist": artist,
+                "album": album, "duration": duration}
+        return PlainTextResponse(hub.song_lyrics(meta) or "", media_type="text/plain; charset=utf-8")
+
     @app.get("/v1/music_video", dependencies=[v1])
     def music_video(track_id: str | None = None, title: str = "", artist: str = "", duration: float | None = None):
         """The song's video on YouTube (the official one when there is one); 404 when none is found."""

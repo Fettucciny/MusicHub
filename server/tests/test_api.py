@@ -429,3 +429,17 @@ def test_bilibili_video_and_episodes(client):
     t = next(t for t in lib["tracks"] if t["source_id"] == "BV1multi0000_p2")
     assert (t["title"], t["artist"], t["album"]) == ("第二首歌", "Band", "演唱会全场")
     assert client.post(f"/v1/jobs/{j['id']}/choose", headers=H, json={"pages": [3]}).status_code == 409
+
+
+def test_lyrics_for_a_song_not_in_the_library(client, monkeypatch):
+    from musichub_server import lyrics as lyr
+    seen = {}
+
+    def fake_find(meta, netease_id, netease, youtube=None, video_id=None):
+        seen.update(meta=meta, netease_id=netease_id)
+        return "[00:01.00]hello"
+    monkeypatch.setattr(lyr, "find", fake_find)
+    r = client.get("/v1/lyrics", params={"source": "netease", "source_id": "123", "title": "我还想她", "artist": "林俊杰"}, headers=H)
+    assert r.status_code == 200 and r.text == "[00:01.00]hello"
+    assert seen["netease_id"] == "123" and seen["meta"]["title"] == "我还想她"
+    assert client.get("/v1/lyrics", headers=H).status_code == 400

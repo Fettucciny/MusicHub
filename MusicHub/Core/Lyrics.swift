@@ -47,6 +47,20 @@ enum Lyrics {
     /// saved. `nil` when the song has none.
     static func load(track: Track) async -> String? {
         if let saved = try? String(contentsOf: file(track), encoding: .utf8) { return saved.isEmpty ? nil : saved }
+        if track.isStream {
+            // not in the library: looked up by the song itself (not kept on the phone)
+            guard let api = try? API() else { return nil }
+            var q = [URLQueryItem(name: "title", value: track.title), URLQueryItem(name: "artist", value: track.artist),
+                     URLQueryItem(name: "album", value: track.album)]
+            if let s = track.source { q.append(URLQueryItem(name: "source", value: s)) }
+            if let id = track.sourceId { q.append(URLQueryItem(name: "source_id", value: id)) }
+            if let d = track.duration { q.append(URLQueryItem(name: "duration", value: String(Int(d)))) }
+            guard var req = try? api.request("v1/lyrics", query: q) else { return nil }
+            req.timeoutInterval = 30
+            guard let data = try? await api.send(req) else { return nil }
+            let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        }
         guard track.hasLyrics != false, let api = try? API(), let req = try? api.request("v1/tracks/\(track.id)/lyrics"),
               let data = try? await api.send(req) else { return nil }
         return save(String(decoding: data, as: UTF8.self), for: track)
