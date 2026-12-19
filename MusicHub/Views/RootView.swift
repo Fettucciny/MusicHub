@@ -35,13 +35,33 @@ struct RootView: View {
     private var tabs: some View {
         // search is at the top of For You; Activity is in Settings
         TabView {
-            Tab("For You", systemImage: "sparkles") { ForYouView().playerRail { showPlayer = true } }
-            Tab("Library", systemImage: "music.note.house") { LibraryView().playerRail { showPlayer = true } }
-            Tab("Settings", systemImage: "gear") { SettingsView().playerRail { showPlayer = true } }
+            Tab("For You", systemImage: "sparkles") { ForYouView().playerRail { openCard() } }
+            Tab("Library", systemImage: "music.note.house") { LibraryView().playerRail { openCard() } }
+            Tab("Settings", systemImage: "gear") { SettingsView().playerRail { openCard() } }
                 .badge(library.needsAttention.count)
         }
-        .environment(\.openPlayer, OpenPlayer { showPlayer = true })
-        .sheet(isPresented: $showPlayer) { NowPlayingView() }
+        .environment(\.openPlayer, OpenPlayer { openCard() })
+        .overlay {
+            // the player card, flown out of the rail over everything (the tab bar too)
+            if showPlayer {
+                Color.black.opacity(0.45).ignoresSafeArea()
+                    .onTapGesture { closeCard() }
+                    .transition(.opacity)
+                PlayerCard { closeCard() }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .transition(.flyOut)
+                    .zIndex(1)
+            }
+        }
+    }
+
+    private func openCard() {
+        withAnimation(.spring(duration: 0.5, bounce: 0.18)) { showPlayer = true }
+    }
+
+    private func closeCard() {
+        withAnimation(.spring(duration: 0.4, bounce: 0.05)) { showPlayer = false }
     }
 }
 

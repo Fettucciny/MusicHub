@@ -2,6 +2,9 @@ import SwiftUI
 import UIKit
 
 struct NowPlayingView: View {
+    /// The first page of the player card (PlayerCard draws the background and the rounded edges).
+    var inCard = false
+    var coverSize: CGFloat = 320
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
     @State private var estimated = false        // timed by MusicHub from the song, not by a lyrics site
@@ -29,7 +32,7 @@ struct NowPlayingView: View {
                         queueView.transition(.opacity.combined(with: .move(edge: .bottom)))
                     } else {
                         // big while playing, sinks back when paused, slides on a song change
-                        ArtworkView(name: track.artwork, size: 320, corner: 16)
+                        ArtworkView(name: track.artwork, size: coverSize, corner: 16)
                             .shadow(color: .black.opacity(player.isPlaying ? 0.45 : 0.2), radius: player.isPlaying ? 28 : 10, y: 12)
                             .scaleEffect(player.isPlaying ? 1 : 0.84)
                             .animation(.spring(duration: 0.5, bounce: 0.35), value: player.isPlaying)
@@ -65,6 +68,7 @@ struct NowPlayingView: View {
 
                 scrubber
                 controls
+                if inCard && !showLyrics { lyricLine }
                 HStack {
                     Button { withAnimation { showLyrics.toggle(); showQueue = false } } label: {
                         Image(systemName: "quote.bubble").symbolVariant(showLyrics ? .fill : .none)
@@ -87,7 +91,16 @@ struct NowPlayingView: View {
                 }
                 .font(.title3)
                 .padding(.horizontal, 24)
-                .padding(.bottom, 12)
+                .padding(.bottom, inCard ? 4 : 12)
+                if inCard {
+                    HStack {
+                        Text("Music video").font(.headline)
+                        Spacer()
+                        Label("Swipe up", systemImage: "chevron.up").font(.caption).foregroundStyle(.secondary)
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .padding(.bottom, 14)
+                }
                 .task(id: "\(track.id)|\(track.updatedAt)") {
                     // the id changes when the server's copy does (lyrics just timed, say)
                     if lines.isEmpty { lyricsState = .loading }
@@ -115,9 +128,34 @@ struct NowPlayingView: View {
             }
         }
         .padding(.horizontal, 24)
-        .background { NowPlayingBackground(name: player.current?.artwork) }
+        .background { if !inCard { NowPlayingBackground(name: player.current?.artwork) } }
         .environment(\.colorScheme, .dark)
         .presentationDragIndicator(.hidden)
+    }
+
+    /// The line being sung (glowing) and the next one, under the buttons.
+    @ViewBuilder private var lyricLine: some View {
+        if Lyrics.isTimed(lines), let now = Lyrics.current(in: lines, at: player.elapsed),
+           let i = lines.firstIndex(where: { $0.id == now }) {
+            VStack(spacing: 4) {
+                Text(lines[i].text.isEmpty ? "♪" : lines[i].text)
+                    .font(.headline)
+                    .shadow(color: .white.opacity(0.45), radius: 10)
+                    .id(now)
+                    .transition(.push(from: .bottom))
+                if i + 1 < lines.count {
+                    Text(lines[i + 1].text).font(.subheadline).foregroundStyle(.tertiary)
+                        .id("next\(now)")
+                        .transition(.push(from: .bottom))
+                }
+            }
+            .lineLimit(1)
+            .frame(maxWidth: .infinity)
+            .frame(height: 48)
+            .animation(.smooth(duration: 0.35), value: now)
+            .contentShape(Rectangle())
+            .onTapGesture { withAnimation { showLyrics = true; showQueue = false } }
+        }
     }
 
     private var scrubber: some View {
