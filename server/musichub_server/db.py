@@ -38,6 +38,11 @@ CREATE TABLE IF NOT EXISTS jobs (
   status TEXT NOT NULL, message TEXT, title TEXT, total INTEGER NOT NULL DEFAULT 0,
   created_at REAL NOT NULL, updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS plays (
+  at REAL NOT NULL, kind TEXT NOT NULL, heard REAL, track_id TEXT, source TEXT, source_id TEXT,
+  title TEXT NOT NULL DEFAULT '', artist TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS plays_track ON plays(track_id);
 """
 
 TRACK_FIELDS = ("id", "title", "artist", "album", "album_artist", "track_no", "year", "duration", "isrc",
@@ -92,6 +97,22 @@ class Database:
 
     def set_setting(self, key: str, value: Any) -> None:
         self.x("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"setting.{key}", json.dumps(value)))
+
+    # ---- listening ------------------------------------------------------------------------
+    def add_plays(self, events: list[dict]) -> int:
+        """What the app heard: kind "play" (listened 15 s or more) or "skip" (skipped before)."""
+        rows = [(float(e.get("at") or time.time()), e["kind"], e.get("heard"), e.get("track_id"), e.get("source"),
+                 e.get("source_id"), e.get("title") or "", e.get("artist") or "")
+                for e in events if e.get("kind") in ("play", "skip")]
+        with self._lock:
+            self._conn.executemany("INSERT INTO plays VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        return len(rows)
+
+    def play_counts(self) -> list[sqlite3.Row]:
+        """Per song (a library track, else a source item): plays, skips, and how it's named."""
+        return self.q("""SELECT track_id, source, source_id, MAX(title) AS title, MAX(artist) AS artist,
+                         SUM(kind = 'play') AS plays, SUM(kind = 'skip') AS skips, MAX(at) AS last
+                         FROM plays GROUP BY COALESCE(track_id, source || ':' || source_id)""")
 
     # ---- tracks ---------------------------------------------------------------------------
     def add_track(self, wanted: dict, origin_url: str | None) -> str:

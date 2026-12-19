@@ -31,6 +31,21 @@ class ChooseIn(BaseModel):
     pages: list[int]
 
 
+class PlayIn(BaseModel):
+    kind: str                            # "play": listened 15 s or more; "skip": skipped before that
+    at: float | None = None
+    heard: float | None = None           # seconds listened
+    track_id: str | None = None          # a library song
+    source: str | None = None
+    source_id: str | None = None
+    title: str = ""
+    artist: str = ""
+
+
+class PlaysIn(BaseModel):
+    plays: list[PlayIn]
+
+
 class AddIn(BaseModel):
     source: str
     source_id: str
@@ -137,6 +152,12 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
     def discover(refresh: bool = False):
         """For You: sections of songs to discover (see discover.py)."""
         return discover_.with_ready(discover_.sections(refresh))
+
+    @app.post("/v1/plays", dependencies=[v1])
+    def plays(body: PlaysIn):
+        """The app's listening: songs played and songs skipped within 15 s (For You uses them)."""
+        added = db.add_plays([p.model_dump() for p in body.plays])
+        return {"added": added}
 
     # ---- library ------------------------------------------------------------------------
     @app.get("/v1/library", dependencies=[v1])

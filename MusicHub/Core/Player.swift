@@ -35,6 +35,11 @@ final class Player {
     @ObservationIgnored private var carLines: [LyricLine] = []
     @ObservationIgnored private var carLinesFor: String?
     @ObservationIgnored private var carLine: Int?
+    // what's being listened to: a song counts as played after 15 s of hearing it, and as skipped
+    // when the user moves on before that (Listening tells the server; For You uses it)
+    @ObservationIgnored private let listening = Listening()
+    @ObservationIgnored private var hearing: (track: Track, heard: Double, counted: Bool)?
+    @ObservationIgnored private var lastTick: Date?
     static let carLyricsKey = "lyricsOnCarPlay"
     static var carLyricsOn: Bool { UserDefaults.standard.object(forKey: carLyricsKey) as? Bool ?? true }
     let downloads: Downloads
@@ -67,6 +72,7 @@ final class Player {
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.followPlayer() } }
         }
         setUpRemoteCommands()
+        listening.flush()
     }
 
     // MARK: - Playing
@@ -84,6 +90,7 @@ final class Player {
             errorMessage = "These songs aren't on your phone yet. They download automatically when the server has them."
             return
         }
+        leave(skipped: isPlaying)       // another song picked while this one plays: skipped
         original = playable
         shuffle = shuffled
         if shuffled {
@@ -124,6 +131,7 @@ final class Player {
 
     func next() {
         guard !queue.isEmpty else { return }
+        leave(skipped: true)
         if index + 1 < queue.count { index += 1 }
         else if repeatMode != .off { index = 0 }
         else { stopAtEnd(); return }
@@ -155,6 +163,7 @@ final class Player {
 
     func jump(to i: Int) {
         guard queue.indices.contains(i) else { return }
+        leave(skipped: i != index)
         index = i
         startCurrent()
     }
@@ -274,6 +283,7 @@ final class Player {
     private func itemEnded(_ item: AVPlayerItem?) {
         guard let item, itemTrack[ObjectIdentifier(item)] != nil else { return }
         forget(item)
+        leave(skipped: false)           // heard to the end (repeat one: heard again from the start)
         // AVQueuePlayer goes on to the queued item by itself (followPlayer matches it up). With
         // nothing queued (the queue changed meanwhile, or the next song couldn't be loaded), the
         // next song is started here.
@@ -312,6 +322,7 @@ final class Player {
         let wasCurrent = player.currentItem === item
         let failedId = itemTrack[ObjectIdentifier(item)]
         forget(item)
+        if wasCurrent { hearing = nil }      // not the song's fault: neither played nor skipped
         player.remove(item)
         if let now = player.currentItem, itemTrack[ObjectIdentifier(now)] != nil {
             if wasCurrent { followPlayer() }     // it went on to the queued song: show that one
@@ -349,6 +360,36 @@ final class Player {
         if seconds.isFinite { elapsed = seconds }
         if let d = player.currentItem?.duration.seconds, d.isFinite, d > 0 { duration = d }
         followLyrics()
+        followListening()
+    }
+
+    // MARK: - Played or skipped
+
+    /// Adds up the time the current song is actually heard (not seeking); at 15 s it counts as played.
+    private func followListening() {
+        let now = Date()
+        defer { lastTick = now }
+        guard let track = current else { return }
+        if hearing?.track.id != track.id {
+            leave(skipped: false)       // moved on by itself (or back): neither
+            hearing = (track, 0, false)
+            return
+        }
+        guard isPlaying, player.rate > 0, let last = lastTick, var h = hearing else { return }
+        h.heard += min(now.timeIntervalSince(last), 1)
+        if !h.counted, h.heard >= Listening.threshold {
+            h.counted = true
+            listening.record(h.track, kind: "play", heard: h.heard)
+        }
+        hearing = h
+    }
+
+    /// The song being heard is left: skipped, when the user moved on before 15 s.
+    private func leave(skipped: Bool) {
+        if skipped, let h = hearing, !h.counted, h.track.id == current?.id {
+            listening.record(h.track, kind: "skip", heard: h.heard)
+        }
+        hearing = nil
     }
 
     // MARK: - The line being sung, on CarPlay

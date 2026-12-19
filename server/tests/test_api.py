@@ -327,6 +327,47 @@ def test_for_you_starts_quickly(client):
     assert r.status_code == 200 and r.headers["content-type"] == "audio/mpeg"      # NetEase's MP3, as it was
 
 
+def test_plays_choose_the_seeds_and_skips_are_left_out(client):
+    """"Sounds like" follows the songs played most, any source (found on YouTube Music when it
+    isn't from there); a song skipped within 15 s drops out of For You, also one already built."""
+    hub = client.hub
+    for sid, title in (("ne1", "Loved"), ("ne2", "Meh")):
+        hub.db.add_track({"source": "netease", "source_id": sid, "title": title, "artist": title + " Band",
+                          "album": "", "duration": 200}, None)
+    hub.db.q("UPDATE tracks SET status = 'ready', source = origin_source, source_id = origin_id")
+    ids = {r["title"]: r["id"] for r in hub.db.q("SELECT id, title FROM tracks")}
+    hub.netease.daily = lambda: []
+    hub.netease.styles = lambda sid: []
+    hub.netease.search = lambda q, limit=8: []
+    hub.youtube.search = lambda q, source, limit=8: [
+        {"source": "ytmusic", "source_id": "ytLoved", "title": "Loved", "artist": "Loved Band", "duration": 200}]
+    asked = []
+
+    def radio(vid, limit=15):
+        asked.append(vid)
+        return [{"source": "ytmusic", "source_id": "r1", "title": "Bad One", "artist": "X", "album": "", "duration": 2},
+                {"source": "ytmusic", "source_id": "r2", "title": "Good One", "artist": "Y", "album": "", "duration": 2}]
+    hub.youtube.radio = radio
+    plays = [{"kind": "play", "track_id": ids["Loved"], "source": "netease", "source_id": "ne1",
+              "title": "Loved", "artist": "Loved Band"}] * 3
+    plays += [{"kind": "skip", "track_id": ids["Meh"], "source": "netease", "source_id": "ne2",
+               "title": "Meh", "artist": "Meh Band", "heard": 4}]
+    assert client.post("/v1/plays", headers=H, json={"plays": plays}).json() == {"added": 4}
+    sections = client.get("/v1/discover", headers=H, params={"refresh": True}).json()
+    radios = [s for s in sections if s["id"].startswith("radio:")]
+    assert [s["title"] for s in radios] == ["Sounds like Loved"] and asked == ["ytLoved"]
+    assert radios[0]["subtitle"] == "You play this one a lot"
+    assert [s["source_id"] for s in radios[0]["songs"]] == ["r1", "r2"]
+    # skipped from For You: gone at once, and stays gone
+    client.post("/v1/plays", headers=H, json={"plays": [
+        {"kind": "skip", "source": "ytmusic", "source_id": "r1", "title": "Bad One", "artist": "X", "heard": 3}]})
+    radios = [s for s in client.get("/v1/discover", headers=H).json() if s["id"].startswith("radio:")]
+    assert [s["source_id"] for s in radios[0]["songs"]] == ["r2"]
+    radios = [s for s in client.get("/v1/discover", headers=H, params={"refresh": True}).json()
+              if s["id"].startswith("radio:")]
+    assert [s["source_id"] for s in radios[0]["songs"]] == ["r2"]
+
+
 
 def wait_job(client, jid, status, timeout=30):
     end = time.time() + timeout

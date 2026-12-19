@@ -4,8 +4,11 @@ Every song in the library gets its styles (曲风) from NetEase (its own NetEase
 found on NetEase), kept in styles.json so each song is looked up once. The styles the library has
 most of each make a section of that style's popular songs. Around them:
 - NetEase's daily recommendations for the signed-in account
-- "Sounds like …": YouTube Music's radio after a song in the library, without that song's artist
-No artist appears more than twice in For You, and songs in the library are left out. Built in the
+- "Sounds like …": YouTube Music's radio after a song in the library, without that song's artist.
+  The seeds are the songs played most (the app reports each song listened to for 15 s or more, and
+  each one skipped before that: POST /v1/plays); until there are any, random YouTube Music songs.
+No artist appears more than twice in For You, and songs in the library are left out, and so are
+songs skipped more often than played (also from a For You built before the skip). Built in the
 background and kept for a few hours.
 
 Songs start sooner from NetEase (about 4 s the first time) than from YouTube (about 8 s: finding
@@ -31,6 +34,8 @@ KEEP_S = 3 * 3600
 LOOKUPS_PER_BUILD = 80      # songs whose styles are looked up per build (the rest next time)
 STYLE_SECTIONS = 4
 PER_ARTIST = 2
+SEEDS = 2              # "Sounds like" sections
+TOP_PLAYED = 10        # the seeds are drawn from the songs played most, more often the more played
 MAKE_AHEAD = 2         # songs per section made ready to play before anyone asks
 
 
@@ -66,9 +71,51 @@ class Discover:
         return built
 
     def with_ready(self, sections: list[dict]) -> list[dict]:
-        """The sections, each song marked `ready` when it's made already (plays at once)."""
-        return [{**sec, "songs": [{**s, "ready": self.hub.listen_ready(s["source"], s["source_id"])}
-                                  for s in sec["songs"]]} for sec in sections]
+        """The sections, each song marked `ready` when it's made already (plays at once), without
+        songs skipped since the sections were built."""
+        heard = self.heard()
+        out = []
+        for sec in sections:
+            songs = [{**s, "ready": self.hub.listen_ready(s["source"], s["source_id"])}
+                     for s in sec["songs"] if not heard.skipped(s)]
+            if songs:
+                out.append({**sec, "songs": songs})
+        return out
+
+    def heard(self) -> "Heard":
+        return Heard(self.hub.db.play_counts())
+
+    def _seeds(self, rows, heard: "Heard") -> list[tuple]:
+        """The "Sounds like" songs: (library row, played often?). Drawn from the songs played most,
+        weighted by how often; topped up with random YouTube Music songs."""
+        by_id = {r["id"]: r for r in rows}
+        pool = [(n, by_id[tid]) for n, tid in heard.top if tid in by_id]
+        seeds: list[tuple] = []
+        artists: set = set()
+        while pool and len(seeds) < SEEDS:
+            i = random.choices(range(len(pool)), weights=[n for n, _ in pool])[0]
+            _, row = pool.pop(i)
+            artist = _key(row["title"], row["artist"])[1]
+            if artist not in artists:
+                artists.add(artist)
+                seeds.append((row, True))
+        if len(seeds) < SEEDS:
+            yt = [r for r in rows if r["source"] in ("ytmusic", "youtube") and r["id"] not in heard.skipped_tracks
+                  and _key(r["title"], r["artist"])[1] not in artists]
+            seeds += [(r, False) for r in random.sample(yt, min(SEEDS - len(seeds), len(yt)))]
+        return seeds
+
+    def _video_id(self, row) -> str:
+        """The seed on YouTube Music (whose radio makes the section): its own id, or found there."""
+        if row["source"] in ("ytmusic", "youtube"):
+            return row["source_id"]
+        if row["origin_source"] in ("ytmusic", "youtube") and row["origin_id"]:
+            return row["origin_id"]
+        found = self.hub.youtube.search(f"{row['title']} {(row['artist'] or '').split(' / ')[0]}", "ytmusic", 5)
+        cand, score = match.best({"title": row["title"], "artist": row["artist"], "duration": row["duration"]}, found)
+        if cand and score >= match.REVIEW:
+            return cand["source_id"]
+        raise LookupError(f"{row['title']} isn't on YouTube Music")
 
     def _make_ahead(self, sections: list[dict]) -> None:
         """Make the first songs of each section in the background, one at a time."""
@@ -155,6 +202,7 @@ class Discover:
         names = {_key(r["title"], r["artist"]) for r in rows}
         shown: set = set()
         per_artist: Counter = Counter()
+        heard = self.heard()
 
         def fresh(songs: list[dict], limit: int, avoid: str | None) -> list[dict]:
             out = []
@@ -162,7 +210,7 @@ class Discover:
                 k = _key(s.get("title", ""), s.get("artist", ""))
                 was = _key(*s["was"]) if s.get("was") else k     # as YouTube spelled it (before NetEase's copy)
                 if ((s.get("source"), s.get("source_id")) in have or k in names or was in names or k in shown
-                        or not s.get("source_id") or per_artist[k[1]] >= PER_ARTIST
+                        or not s.get("source_id") or heard.skipped(s) or per_artist[k[1]] >= PER_ARTIST
                         or _like(k, avoid) or _like(was, avoid)):
                     continue
                 shown.add(k)
@@ -188,10 +236,11 @@ class Discover:
             for (tag_id, name), n in fine[:STYLE_SECTIONS]:
                 jobs.append((self._style_name(tag_id, name), f"A style you play: {n} of your songs", f"style:{tag_id}",
                              shuffled(lambda tag_id=tag_id: hub.netease.style_songs(tag_id)), 12, None))
-        yt_seeds = [r for r in rows if r["source"] in ("ytmusic", "youtube")]
-        for seed in random.sample(yt_seeds, min(2, len(yt_seeds))):
-            jobs.append((f"Sounds like {seed['title']}", "Similar music by other artists", f"radio:{seed['id']}",
-                         lambda seed=seed: self._faster(hub.youtube.radio(seed["source_id"], 25)), 12, _key(seed["title"], seed["artist"])))
+        for seed, often in self._seeds(rows, heard):
+            jobs.append((f"Sounds like {seed['title']}",
+                         "You play this one a lot" if often else "Similar music by other artists", f"radio:{seed['id']}",
+                         lambda seed=seed: self._faster(hub.youtube.radio(self._video_id(seed), 25)), 12,
+                         _key(seed["title"], seed["artist"])))
 
         def run(job):
             title, subtitle, sid, fetch, limit, avoid = job
@@ -212,6 +261,35 @@ class Discover:
             if picked:
                 sections.append({"id": sid, "title": title, "subtitle": subtitle, "songs": picked})
         return sections
+
+
+class Heard:
+    """The app's listening, per song: played (15 s or more) and skipped (before 15 s)."""
+
+    def __init__(self, counts) -> None:
+        self.items: set = set()          # (source, source_id) skipped more often than played
+        self.keys: set = set()           # the same by title and artist
+        self.skipped_tracks: set = set()  # library ids
+        top = []
+        for c in counts:
+            plays, skips = c["plays"] or 0, c["skips"] or 0
+            if skips > plays:
+                if c["source"] and c["source_id"]:
+                    self.items.add((c["source"], c["source_id"]))
+                self.keys.add(_key(c["title"], c["artist"]))
+                if c["track_id"]:
+                    self.skipped_tracks.add(c["track_id"])
+            elif c["track_id"] and plays - skips > 0:
+                top.append((plays - skips, c["track_id"]))
+        top.sort(key=lambda x: -x[0])
+        self.top = top[:TOP_PLAYED]      # (plays less skips, library id), most first
+
+    def skipped(self, song: dict) -> bool:
+        if (song.get("source"), song.get("source_id")) in self.items:
+            return True
+        k = _key(song.get("title", ""), song.get("artist", ""))
+        was = _key(*song["was"]) if song.get("was") else k
+        return bool(self.keys) and (k in self.keys or was in self.keys)
 
 
 def _like(k: tuple[str, str], seed: tuple[str, str] | None) -> bool:
