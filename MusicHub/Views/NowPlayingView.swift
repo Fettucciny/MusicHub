@@ -92,15 +92,6 @@ struct NowPlayingView: View {
                 .font(.title3)
                 .padding(.horizontal, 24)
                 .padding(.bottom, inCard ? 4 : 12)
-                if inCard {
-                    HStack {
-                        Text("Music video").font(.headline)
-                        Spacer()
-                        Label("Swipe up", systemImage: "chevron.up").font(.caption).foregroundStyle(.secondary)
-                            .labelStyle(.titleAndIcon)
-                    }
-                    .padding(.bottom, 14)
-                }
                 .task(id: "\(track.id)|\(track.updatedAt)") {
                     // the id changes when the server's copy does (lyrics just timed, say)
                     if lines.isEmpty { lyricsState = .loading }
@@ -122,6 +113,15 @@ struct NowPlayingView: View {
                         tries += 1
                     }
                     timing = false
+                }
+                if inCard {
+                    HStack {
+                        Text("Music video").font(.headline)
+                        Spacer()
+                        Label("Swipe up", systemImage: "chevron.up").font(.caption).foregroundStyle(.secondary)
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .padding(.bottom, 14)
                 }
             } else {
                 ContentUnavailableView("Nothing playing", systemImage: "music.note")
