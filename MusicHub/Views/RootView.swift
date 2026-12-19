@@ -34,101 +34,91 @@ struct RootView: View {
 
     private var tabs: some View {
         TabView {
-            Tab("For You", systemImage: "sparkles") { ForYouView() }
-            Tab("Library", systemImage: "music.note.house") { LibraryView() }
-            Tab("Activity", systemImage: "arrow.down.circle") { ActivityView() }
+            Tab("For You", systemImage: "sparkles") { ForYouView().playerRail { showPlayer = true } }
+            Tab("Library", systemImage: "music.note.house") { LibraryView().playerRail { showPlayer = true } }
+            Tab("Activity", systemImage: "arrow.down.circle") { ActivityView().playerRail { showPlayer = true } }
                 .badge(library.needsAttention.count)
-            Tab("Settings", systemImage: "gear") { SettingsView() }
-            Tab("Search", systemImage: "magnifyingglass", role: .search) { SearchView() }
+            Tab("Settings", systemImage: "gear") { SettingsView().playerRail { showPlayer = true } }
+            Tab("Search", systemImage: "magnifyingglass", role: .search) { SearchView().playerRail { showPlayer = true } }
         }
-        .modifier(MiniPlayerPlacement(visible: player.current != nil) { showPlayer = true })
-        .animation(.spring(duration: 0.4), value: player.current != nil)
         .sheet(isPresented: $showPlayer) { NowPlayingView() }
     }
 }
 
-/// iOS 26+: the system's spot above the tab bar (tabViewBottomAccessory). Earlier: an inset.
-struct MiniPlayerPlacement: ViewModifier {
-    let visible: Bool
-    let open: () -> Void
-
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            if visible {
-                content.tabViewBottomAccessory { MiniPlayer(open: open, compact: true) }
-            } else {
-                content
-            }
-        } else {
-            content.safeAreaInset(edge: .bottom, spacing: 0) {
-                if visible { MiniPlayer(open: open).padding(.bottom, 52) }
-            }
-        }
+extension View {
+    /// The player's controls in a column at the right edge of each tab, while something plays.
+    func playerRail(open: @escaping () -> Void) -> some View {
+        modifier(PlayerRailSpace(open: open))
     }
 }
 
-struct MiniPlayer: View {
+/// Makes room for the rail at the right edge (the tab's lists end before it).
+struct PlayerRailSpace: ViewModifier {
     @Environment(Player.self) private var player
     let open: () -> Void
-    var compact = false     // inside the system's accessory, which draws its own background
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .trailing, spacing: 0) {
+                if player.current != nil {
+                    PlayerRail(open: open)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+            }
+            .animation(.spring(duration: 0.4), value: player.current != nil)
+    }
+}
+
+/// Cover (opens Now Playing), previous, play/pause and next, stacked in a capsule.
+struct PlayerRail: View {
+    @Environment(Player.self) private var player
+    let open: () -> Void
 
     var body: some View {
-        if let track = player.current, compact {
-            HStack(spacing: 10) {
-                ArtworkView(name: track.artwork, size: 30, corner: 5)
-                    .id(track.id).transition(.scale(scale: 0.6).combined(with: .opacity))
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Text(track.displayArtist).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                }
-                .id("names" + track.id).transition(.push(from: .bottom))
-                Spacer()
-                Button { player.togglePlay() } label: {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").contentTransition(.symbolEffect(.replace))
-                }
-                    .buttonStyle(.plain).frame(width: 32, height: 32)
-                Button { player.next() } label: { Image(systemName: "forward.fill") }
-                    .buttonStyle(.plain).frame(width: 32, height: 32)
-            }
-            .padding(.horizontal, 12)
-            .contentShape(Rectangle())
-            .animation(.snappy, value: track.id)
-            .onTapGesture(perform: open)
-        } else if let track = player.current {
-            HStack(spacing: 12) {
-                ArtworkView(name: track.artwork, size: 42)
-                    .id(track.id).transition(.scale(scale: 0.6).combined(with: .opacity))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Text(track.displayArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                .id("names" + track.id).transition(.push(from: .bottom))
-                Spacer()
-                Button { player.togglePlay() } label: {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.title3)
-                        .contentTransition(.symbolEffect(.replace))
-                }
-                .buttonStyle(.plain)
-                .frame(width: 36, height: 36)
-                Button { player.next() } label: { Image(systemName: "forward.fill").font(.title3) }
+        if let track = player.current {
+            VStack {
+                Spacer(minLength: 0)
+                VStack(spacing: 14) {
+                    Button(action: open) {
+                        ArtworkView(name: track.artwork, size: 38, corner: 7)
+                            .id(track.id).transition(.scale(scale: 0.6).combined(with: .opacity))
+                    }
                     .buttonStyle(.plain)
-                    .frame(width: 36, height: 36)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(alignment: .bottom) {
-                GeometryReader { geo in
-                    Capsule().fill(Color.accentColor)
-                        .frame(width: geo.size.width * (player.duration > 0 ? player.elapsed / player.duration : 0), height: 2)
+                    .accessibilityLabel("Now playing: \(track.title)")
+                    progress
+                    Button { player.previous() } label: { Image(systemName: "backward.fill") }
+                        .accessibilityLabel("Previous")
+                    Button { player.togglePlay() } label: {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.title2)
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+                    Button { player.next() } label: { Image(systemName: "forward.fill") }
+                        .accessibilityLabel("Next")
                 }
-                .frame(height: 2)
-                .padding(.horizontal, 14)
+                .font(.title3)
+                .buttonStyle(.plain)
+                .foregroundStyle(.primary)
+                .frame(width: 50)
+                .padding(.vertical, 12)
+                .background(.regularMaterial, in: Capsule())
+                .animation(.snappy, value: track.id)
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 8)
-            .contentShape(Rectangle())
-            .animation(.snappy, value: track.id)
-            .onTapGesture(perform: open)
+            .padding(.trailing, 6)
+            .padding(.leading, 4)
         }
+    }
+
+    /// How far into the song: a short bar under the cover.
+    private var progress: some View {
+        let done = player.duration > 0 ? min(1, player.elapsed / player.duration) : 0
+        return ZStack(alignment: .leading) {
+            Capsule().fill(.secondary.opacity(0.3))
+            Capsule().fill(Color.accentColor).frame(width: 34 * done)
+        }
+        .frame(width: 34, height: 3)
+        .padding(.top, -8)
     }
 }
