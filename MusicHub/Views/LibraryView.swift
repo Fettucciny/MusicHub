@@ -262,7 +262,7 @@ struct PlaylistView: View {
                     }
                 let waiting = library.tracks(in: playlist).filter { !$0.isPlayable }
                 if !waiting.isEmpty {
-                    Text("\(waiting.count) more on the way or not found (see Activity)")
+                    Text("\(waiting.count) more on the way or not found (see Settings, Activity)")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }

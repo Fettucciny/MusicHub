@@ -16,6 +16,14 @@ struct SettingsView: View {
         @Bindable var downloads = downloads
         NavigationStack {
             Form {
+                Section {
+                    NavigationLink { ActivityView() } label: {
+                        Label("Activity", systemImage: "arrow.down.circle")
+                    }
+                    .badge(library.needsAttention.count)
+                } footer: {
+                    Text("Shares on their way, songs downloading, and matches that need a look.")
+                }.listRowBackground(Theme.row)
                 Section("Server") {
                     NavigationLink("Server and token") { ServerSettingsView {} }
                     if let status {

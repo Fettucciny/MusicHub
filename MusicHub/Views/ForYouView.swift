@@ -1,8 +1,10 @@
 import SwiftUI
+import UIKit
 
 /// For You: music to discover, from what the library holds (the server builds it: NetEase's daily
 /// picks, YouTube Music's radio after songs you have, more from your artists, the hot chart), and
-/// a way back into the library. Tap a card to hear a clip; + adds it.
+/// a way back into the library. Tap a card to hear a clip; + adds it. Its search field searches
+/// every platform (SearchResults take the page's place while something is typed).
 struct ForYouView: View {
     @Environment(Library.self) private var library
     @Environment(Player.self) private var player
@@ -13,6 +15,8 @@ struct ForYouView: View {
     @State private var clip = ClipPlayer()
     @State private var adder = Adder()
     @State private var played = 0
+    @State private var query = ""
+    @State private var submitted = 0
 
     /// Every song For You shows that can be played in full, each once.
     private var allSongs: [Candidate] {
@@ -33,6 +37,60 @@ struct ForYouView: View {
 
     var body: some View {
         NavigationStack {
+            Group {
+                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    page
+                } else {
+                    SearchResults(query: $query, submitted: submitted)
+                }
+            }
+            .navigationTitle("For You")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: "Songs, artists, or a link")
+            .searchSuggestions { suggestions }
+            .onSubmit(of: .search) { submitted += 1 }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { pasteLink() } label: { Image(systemName: "doc.on.clipboard") }
+                        .accessibilityLabel("Add the link on the clipboard")
+                }
+            }
+            .alert("Couldn't add", isPresented: Binding(get: { adder.error != nil }, set: { if !$0 { adder.error = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(adder.error ?? "") }
+            .alert("No link on the clipboard", isPresented: $noLink) {
+                Button("OK", role: .cancel) {}
+            } message: { Text("Copy a link to a song, album or playlist first.") }
+        }
+    }
+
+    @State private var noLink = false
+
+    /// The link on the clipboard goes into the search field, which offers to add it.
+    private func pasteLink() {
+        guard let text = UIPasteboard.general.string, text.contains("http") else { noLink = true; return }
+        query = text
+    }
+
+    /// Artists added lately, offered while the search field is empty.
+    @ViewBuilder private var suggestions: some View {
+        if query.isEmpty {
+            ForEach(recentArtists, id: \.self) { artist in
+                Label(artist, systemImage: "clock.arrow.circlepath").searchCompletion(artist)
+            }
+        }
+    }
+
+    private var recentArtists: [String] {
+        var seen = Set<String>()
+        return library.songs.compactMap { t -> String? in
+            let a = t.artist.components(separatedBy: " / ").first ?? ""
+            return !a.isEmpty && seen.insert(a).inserted ? a : nil
+        }
+        .prefix(6).map { $0 }
+    }
+
+    private var page: some View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 28) {
                     header
@@ -56,14 +114,9 @@ struct ForYouView: View {
                 .animation(.smooth(duration: 0.45), value: sections.map(\.id))
             }
             .themed()
-            .navigationTitle("For You")
             .refreshable { await load(refresh: true) }
             .task { if sections.isEmpty { await load(refresh: false) } }
             .onDisappear { clip.stop() }
-            .alert("Couldn't add", isPresented: Binding(get: { adder.error != nil }, set: { if !$0 { adder.error = nil } })) {
-                Button("OK", role: .cancel) {}
-            } message: { Text(adder.error ?? "") }
-        }
     }
 
     // MARK: - Parts

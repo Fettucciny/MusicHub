@@ -33,13 +33,18 @@ struct RootView: View {
     }
 
     private var tabs: some View {
+        // search is at the top of For You; Activity is in Settings
         TabView {
             Tab("For You", systemImage: "sparkles") { ForYouView().playerRail { showPlayer = true } }
             Tab("Library", systemImage: "music.note.house") { LibraryView().playerRail { showPlayer = true } }
-            Tab("Activity", systemImage: "arrow.down.circle") { ActivityView().playerRail { showPlayer = true } }
-                .badge(library.needsAttention.count)
             Tab("Settings", systemImage: "gear") { SettingsView().playerRail { showPlayer = true } }
-            Tab("Search", systemImage: "magnifyingglass", role: .search) { SearchView().playerRail { showPlayer = true } }
+                .badge(library.needsAttention.count)
+        }
+        // wide screens show the tabs as a sidebar, with the player at its foot (no rail there)
+        .tabViewStyle(.sidebarAdaptable)
+        .defaultAdaptableTabBarPlacement(.sidebar)
+        .tabViewSidebarBottomBar {
+            if player.current != nil { SidebarPlayer { showPlayer = true } }
         }
         .sheet(isPresented: $showPlayer) { NowPlayingView() }
     }
@@ -52,15 +57,17 @@ extension View {
     }
 }
 
-/// Makes room for the rail at the right edge (the tab's lists end before it).
+/// Makes room for the rail at the right edge (the tab's lists end before it). Not on a wide
+/// screen: there the player is in the sidebar.
 struct PlayerRailSpace: ViewModifier {
     @Environment(Player.self) private var player
+    @Environment(\.horizontalSizeClass) private var width
     let open: () -> Void
 
     func body(content: Content) -> some View {
         content
             .safeAreaInset(edge: .trailing, spacing: 0) {
-                if player.current != nil {
+                if player.current != nil && width != .regular {
                     PlayerRail(open: open)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
@@ -120,5 +127,49 @@ struct PlayerRail: View {
         }
         .frame(width: 34, height: 3)
         .padding(.top, -8)
+    }
+}
+
+/// The player at the foot of the sidebar (wide screens): cover, names, progress and the buttons.
+struct SidebarPlayer: View {
+    @Environment(Player.self) private var player
+    let open: () -> Void
+
+    var body: some View {
+        if let track = player.current {
+            VStack(spacing: 10) {
+                Button(action: open) {
+                    ArtworkView(name: track.artwork, size: 150, corner: 12)
+                        .id(track.id).transition(.scale(scale: 0.8).combined(with: .opacity))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Now playing: \(track.title)")
+                VStack(spacing: 2) {
+                    Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(track.displayArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                .id("names" + track.id).transition(.push(from: .bottom))
+                ProgressView(value: player.duration > 0 ? min(1, player.elapsed / player.duration) : 0)
+                    .tint(.accentColor)
+                    .frame(width: 150)
+                HStack(spacing: 30) {
+                    Button { player.previous() } label: { Image(systemName: "backward.fill") }
+                        .accessibilityLabel("Previous")
+                    Button { player.togglePlay() } label: {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.title)
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+                    Button { player.next() } label: { Image(systemName: "forward.fill") }
+                        .accessibilityLabel("Next")
+                }
+                .font(.title3)
+                .buttonStyle(.plain)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .animation(.snappy, value: track.id)
+        }
     }
 }

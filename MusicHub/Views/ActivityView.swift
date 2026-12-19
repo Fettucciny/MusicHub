@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// What the server is doing: recent shares, songs on the way, and songs that need a decision
-/// (no match found, or a match worth checking).
+/// (no match found, or a match worth checking). Opened from Settings.
 struct ActivityView: View {
     @Environment(Library.self) private var library
     @Environment(Downloads.self) private var downloads
@@ -10,7 +10,7 @@ struct ActivityView: View {
     @State private var picking: Job?
 
     var body: some View {
-        NavigationStack {
+        Group {
             List {
                 if !library.needsAttention.isEmpty {
                     Section("Needs a look") {
