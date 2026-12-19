@@ -12,12 +12,17 @@ from pathlib import Path
 
 from . import match
 from .sources import Unavailable
+from .sources.youtube import _seconds as youtube_seconds
 
 log = logging.getLogger("musichub")
 KEEP_S = 7 * 86400
 KEEP_BYTES = 4 * 1024**3
 FOUND_KEEP_S = 86400
-OFFICIAL = ("official", "官方", "mv", "m/v", "music video")
+OFFICIAL = ("official", "官方", " mv", "mv)", "mv]", "mv】", "m/v", "music video")
+# not the song's video: karaoke, covers, lyric videos, live, other versions (unless the song is one)
+NOT_IT = ("伴奏", "karaoke", "ktv", "cover", "翻唱", "lyric", "歌词", "歌詞", "reaction", "drum", "piano", "guitar",
+          "live", "现场", "現場", "remix", "instrumental", "合唱", "四语", "8d", "sped up", "slowed", "nightcore",
+          "tutorial", "教学", "教學", "dance practice", "fancam", "直拍", "伴唱", "抖音", "1 hour", "1小时")
 
 _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
@@ -29,6 +34,18 @@ def _lock(key: str) -> threading.Lock:
         return _locks.setdefault(key, threading.Lock())
 
 
+_cc = None
+
+
+def _n(text: str) -> str:
+    """Compared as simplified Chinese, lower case, without punctuation (小幸運 is 小幸运)."""
+    global _cc
+    if _cc is None:
+        from opencc import OpenCC
+        _cc = OpenCC("t2s")
+    return match.norm(_cc.convert(text or ""))
+
+
 def find(youtube, title: str, artist: str, duration: float | None) -> dict | None:
     """The song's video: {video_id, title, channel, duration, thumbnail}, or None."""
     key = (match.norm(title), match.norm(artist))
@@ -37,23 +54,32 @@ def find(youtube, title: str, artist: str, duration: float | None) -> dict | Non
         return hit[1]
     first_artist = (artist or "").split(" / ")[0]
     results = youtube.yt.search(f"{title} {first_artist}", filter="videos", limit=10)
-    want = {"title": title, "artist": artist, "duration": duration}
-    best, best_score = None, 0.0
+    name, singer = _n(title), _n(first_artist)
+    best, best_rank = None, None
     for r in results:
         vid = r.get("videoId")
-        if not vid:
+        raw = r.get("title") or ""
+        low = f" {raw.lower()}"
+        channel = " / ".join(a.get("name", "") for a in r.get("artists") or [] if a.get("name"))
+        official = r.get("videoType") == "MUSIC_VIDEO_TYPE_OMV"
+        if not vid or not name or name not in _n(raw):
+            continue                                       # another song
+        if any(w in low and w not in title.lower() for w in NOT_IT):
             continue
-        cand = youtube._cand(r, "youtube")
-        raw = (r.get("title") or "").lower()
-        score = match.score(want, cand)
-        if r.get("videoType") == "MUSIC_VIDEO_TYPE_OMV" or any(w in raw for w in OFFICIAL):
-            score += 0.08          # the official video rather than a fan's upload
-        if score > best_score:
-            channel = " / ".join(a.get("name", "") for a in r.get("artists") or [] if a.get("name"))
-            best, best_score = {"video_id": vid, "title": r.get("title") or cand["title"], "channel": channel,
-                                "duration": cand.get("duration"),
-                                "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"}, score
-    found = best if best_score >= match.REVIEW else None
+        if not official:
+            # a channel's upload: only an official video, by the singer (named in the title or channel)
+            if not any(w in low for w in OFFICIAL):
+                continue
+            if singer and singer not in _n(raw) and singer not in _n(channel):
+                continue
+        length = r.get("duration_seconds") or youtube_seconds(r.get("duration"))
+        off_by = abs((length or 0) - duration) if duration and length else 60
+        rank = (0 if official else 1, len(_n(raw)) - len(name), off_by)
+        if best_rank is None or rank < best_rank:
+            best_rank = rank
+            best = {"video_id": vid, "title": raw, "channel": channel, "duration": length,
+                    "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"}
+    found = best
     _found[key] = (time.time(), found)
     return found
 
