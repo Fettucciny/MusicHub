@@ -43,39 +43,41 @@ struct RootView: View {
         .environment(\.openPlayer, OpenPlayer { openCard() })
         .overlay {
             // the player card, flown out of the rail over everything (the tab bar too)
-            GeometryReader { geo in
-                // a wide screen (iPhone Duo's inner display): a card of phone size by the right edge,
-                // not the whole screen; clear of the status bar, which sits over the right side there.
-                // A phone screen: a shorter card in the middle.
-                let wide = geo.size.width > 520
-                ZStack(alignment: wide ? .trailing : .center) {
-                    if showPlayer {
-                        Color.black.opacity(wide ? 0.35 : 0.45)
-                            .ignoresSafeArea()
-                            .allowsHitTesting(false)
-                            .transition(.opacity)
-                    }
-                    if showPlayer {
-                        PlayerCard { closeCard() }
-                            // taps on the card stay on the card (its buttons still work)
-                            .contentShape(RoundedRectangle(cornerRadius: 40, style: .continuous))
-                            .onTapGesture {}
-                            .frame(maxWidth: wide ? 430 : 360,
-                                   maxHeight: wide ? min(geo.size.height - 84, 880) : min(geo.size.height * 0.85, 700))
-                            .padding(.horizontal, wide ? 24 : 14)
-                            .padding(.top, wide ? 60 : 0)
-                            .padding(.bottom, wide ? 24 : 0)
-                            .transition(.flyOut)
-                            .zIndex(1)
-                    }
+            ZStack {
+                if showPlayer {
+                    // a tap anywhere outside the card puts it away
+                    Color.black.opacity(0.4)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { closeCard() }
+                        .transition(.opacity)
                 }
-                .frame(width: geo.size.width, height: geo.size.height, alignment: wide ? .trailing : .center)
-                // a tap anywhere outside the card puts it away (the whole layer takes it, edges included)
-                .contentShape(Rectangle())
-                .onTapGesture { closeCard() }
+                // the card stays inside the safe area: clear of the status bar and the Dynamic
+                // Island, wherever the system puts them (the side, on iPhone Duo's outer display)
+                GeometryReader { geo in
+                    // a wide screen (iPhone Duo's inner display): a card of phone size by the right
+                    // edge, not the whole screen. A phone screen: a shorter card in the middle.
+                    let wide = geo.size.width > 520
+                    ZStack {
+                        if showPlayer {
+                            PlayerCard { closeCard() }
+                                // taps on the card stay on the card (its buttons still work)
+                                .contentShape(RoundedRectangle(cornerRadius: 40, style: .continuous))
+                                .onTapGesture {}
+                                .frame(maxWidth: wide ? 430 : 360,
+                                       maxHeight: wide ? min(geo.size.height - 24, 880)
+                                                       : min(geo.size.height - 24, 700))
+                                .padding(.horizontal, wide ? 24 : 14)
+                                .padding(.vertical, 12)
+                                .transition(.flyOut)
+                        }
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height, alignment: wide ? .trailing : .center)
+                    .contentShape(Rectangle())
+                    .onTapGesture { closeCard() }
+                }
                 .allowsHitTesting(showPlayer)
             }
-            .ignoresSafeArea()
         }
     }
 
