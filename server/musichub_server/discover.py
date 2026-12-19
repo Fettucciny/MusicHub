@@ -47,6 +47,7 @@ class Discover:
         self._cache: tuple[float, list[dict]] | None = None
         self._styles_file = hub.cfg.data_dir / "styles.json"
         self._names: dict[int, str] | None = None
+        self._similar: dict[tuple, tuple[float, list[dict]]] = {}
         self._ahead = ThreadPoolExecutor(max_workers=1, thread_name_prefix="make-ahead")
 
     def warm(self) -> None:
@@ -106,16 +107,40 @@ class Discover:
         return seeds
 
     def _video_id(self, row) -> str:
-        """The seed on YouTube Music (whose radio makes the section): its own id, or found there."""
-        if row["source"] in ("ytmusic", "youtube"):
+        """The song on YouTube Music (whose radio makes a section): its own id, or found there."""
+        row = dict(row)
+        if row.get("source") in ("ytmusic", "youtube") and row.get("source_id"):
             return row["source_id"]
-        if row["origin_source"] in ("ytmusic", "youtube") and row["origin_id"]:
+        if row.get("origin_source") in ("ytmusic", "youtube") and row.get("origin_id"):
             return row["origin_id"]
-        found = self.hub.youtube.search(f"{row['title']} {(row['artist'] or '').split(' / ')[0]}", "ytmusic", 5)
-        cand, score = match.best({"title": row["title"], "artist": row["artist"], "duration": row["duration"]}, found)
+        found = self.hub.youtube.search(f"{row['title']} {(row.get('artist') or '').split(' / ')[0]}", "ytmusic", 5)
+        cand, score = match.best({"title": row["title"], "artist": row.get("artist") or "",
+                                  "duration": row.get("duration")}, found)
         if cand and score >= match.REVIEW:
             return cand["source_id"]
         raise LookupError(f"{row['title']} isn't on YouTube Music")
+
+    def similar(self, song: dict, limit: int = 15) -> list[dict]:
+        """Songs like this one (YouTube Music's radio after it), from NetEase where NetEase has them;
+        each says if the library has it (`library_id`). Kept a few hours per song."""
+        k = _key(song.get("title", ""), song.get("artist", ""))
+        with self._lock:
+            hit = self._similar.get(k)
+        if hit and time.time() - hit[0] < KEEP_S:
+            songs = hit[1]
+        else:
+            radio = self.hub.youtube.radio(self._video_id(song), limit + 5)
+
+            def other(s: dict) -> bool:       # not the song itself (another version, or NetEase's copy)
+                names = {_key(s.get("title", ""), s.get("artist", ""))}
+                if s.get("was"):
+                    names.add(_key(*s["was"]))
+                return k not in names
+
+            songs = [s for s in self._faster(radio) if other(s)][:limit]
+            with self._lock:
+                self._similar[k] = (time.time(), songs)
+        return [{**s, "library_id": self.hub.in_library(s)} for s in songs]
 
     def _make_ahead(self, sections: list[dict]) -> None:
         """Make the first songs of each section in the background, one at a time."""

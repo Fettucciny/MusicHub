@@ -4,13 +4,14 @@ from __future__ import annotations
 import hmac
 import json
 import logging
+import re
 from pathlib import Path
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from . import clips, config
+from . import clips, config, videos
 from .db import Database, track_json
 from .discover import Discover
 from .hub import Hub
@@ -263,6 +264,42 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
         """A whole song that isn't in the library (NetEase or YouTube), as AAC, to play from For You
         or Search before adding it. Made on the first request (a few seconds), then kept a day."""
         return clip_response(lambda: hub.listen(source, source_id))
+
+    def song_for(track_id, source, source_id, title, artist, duration) -> dict:
+        if track_id:
+            return dict(track_or_404(track_id))
+        if not title:
+            raise HTTPException(400, "give track_id, or title and artist")
+        return {"source": source, "source_id": source_id, "title": title, "artist": artist or "", "duration": duration}
+
+    @app.get("/v1/similar", dependencies=[v1])
+    def similar(track_id: str | None = None, source: str | None = None, source_id: str | None = None,
+                title: str = "", artist: str = "", duration: float | None = None):
+        """Songs like this one, for the player (see Discover.similar)."""
+        try:
+            return discover_.similar(song_for(track_id, source, source_id, title, artist, duration))
+        except (LookupError, Unavailable) as e:
+            raise HTTPException(404, str(e))
+
+    @app.get("/v1/music_video", dependencies=[v1])
+    def music_video(track_id: str | None = None, title: str = "", artist: str = "", duration: float | None = None):
+        """The song's video on YouTube (the official one when there is one); 404 when none is found."""
+        song = song_for(track_id, None, None, title, artist, duration)
+        found = videos.find(hub.youtube, song["title"], song.get("artist") or "", song.get("duration"))
+        if not found:
+            raise HTTPException(404, "no video found")
+        return found
+
+    @app.get("/v1/video/{video_id}", dependencies=[v1])
+    def video(video_id: str):
+        """A YouTube video as MP4 (up to 720p), downloaded on the first request, then kept a week."""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", video_id):
+            raise HTTPException(400, "not a YouTube video id")
+        try:
+            path = videos.file(hub.youtube, video_id, hub.tmp_dir / "videos")
+        except Unavailable as e:
+            raise HTTPException(404, str(e))
+        return FileResponse(path, media_type="video/mp4")
 
     @app.delete("/v1/tracks/{tid}", dependencies=[v1])
     def delete_track(tid: str, delete_files: bool = True):

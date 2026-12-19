@@ -368,6 +368,36 @@ def test_plays_choose_the_seeds_and_skips_are_left_out(client):
     assert [s["source_id"] for s in radios[0]["songs"]] == ["r2"]
 
 
+def test_similar_songs_and_music_video(client):
+    """The player's extras: songs like this one (not itself, NetEase's copy when there is one, marked
+    when the library has it) and its video (the official one rather than a fan's)."""
+    hub = client.hub
+    hub.netease.search = lambda q, limit=8: []
+    hub.youtube.radio = lambda vid, limit=15: [
+        {"source": "ytmusic", "source_id": vid, "title": "Sunny", "artist": "Jay", "album": "", "duration": 200},
+        {"source": "ytmusic", "source_id": "o1", "title": "Other One", "artist": "Band", "album": "", "duration": 2},
+        {"source": "ytmusic", "source_id": "yt2", "title": "VIP Song", "artist": "Someone", "album": "", "duration": 2}]
+    client.post("/v1/add", headers=H, json={"source": "ytmusic", "source_id": "yt2"})
+    wait(client, lambda l: any(t["status"] == "ready" for t in l["tracks"]))
+    got = client.get("/v1/similar", headers=H, params={"source": "ytmusic", "source_id": "sun1",
+                                                        "title": "Sunny", "artist": "Jay"}).json()
+    assert [s["source_id"] for s in got] == ["o1", "yt2"]
+    assert got[0]["library_id"] is None and got[1]["library_id"]
+
+    class FakeYT:
+        def search(self, q, filter, limit):
+            return [{"videoId": "fan1", "title": "Sunny cover by a fan", "artists": [{"name": "Fan"}], "duration": "3:20",
+                     "videoType": "MUSIC_VIDEO_TYPE_UGC"},
+                    {"videoId": "omv1", "title": "Jay - Sunny (Official MV)", "artists": [{"name": "Jay"}],
+                     "duration": "3:22", "videoType": "MUSIC_VIDEO_TYPE_OMV"}]
+    hub.youtube.yt = FakeYT()
+    hub.youtube._cand = lambda r, source: __import__("musichub_server.sources.youtube", fromlist=["x"]).YouTube._cand(
+        hub.youtube, r, source)
+    mv = client.get("/v1/music_video", headers=H, params={"title": "Sunny", "artist": "Jay", "duration": 200}).json()
+    assert mv["video_id"] == "omv1" and mv["thumbnail"].endswith("/omv1/hqdefault.jpg")
+    assert client.get("/v1/video/bad id!", headers=H).status_code == 400
+
+
 
 def wait_job(client, jid, status, timeout=30):
     end = time.time() + timeout
