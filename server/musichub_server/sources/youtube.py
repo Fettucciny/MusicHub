@@ -137,6 +137,24 @@ class YouTube:
             raise Unavailable("YouTube: no audio stream")
         return info["url"], dict(info.get("http_headers") or {})
 
+    def fetch_audio(self, video_id: str, dest_dir: Path) -> Path:
+        """The song's audio downloaded by yt-dlp itself (in pieces, as YouTube wants), for when a
+        direct address from stream() is refused (403)."""
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        for old in dest_dir.glob(f"{video_id}.*"):
+            if not old.name.endswith(".part"):
+                return old
+        opts: dict = {"format": "141/140/bestaudio[ext=m4a]/bestaudio", "quiet": True, "no_warnings": True,
+                      "noprogress": True, "noplaylist": True, "socket_timeout": 30,
+                      "outtmpl": str(dest_dir / "%(id)s.%(ext)s")}
+        if self.cfg.pot_provider:
+            opts["extractor_args"] = {"youtubepot-bgutilhttp": {"base_url": [self.cfg.pot_provider]}}
+        self._ytdlp(f"https://music.youtube.com/watch?v={video_id}", opts, download=True, shared=False)
+        got = [f for f in dest_dir.glob(f"{video_id}.*") if not f.name.endswith(".part")]
+        if not got:
+            raise Unavailable("YouTube: the download made no file")
+        return got[0]
+
     def _ytdlp(self, url: str, opts: dict, download: bool, shared: bool = True) -> dict:
         """Run yt-dlp with a copy of the cookies. `shared`: one at a time, and keep the cookies it
         rotated; a quick lookup for a preview (shared=False) neither waits for downloads nor writes."""

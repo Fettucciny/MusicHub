@@ -258,8 +258,20 @@ class Hub:
         else:
             raise Unavailable("nothing to play for this source")
         # a whole song keeps the source's own audio (no converting: seconds sooner); a clip is cut exactly
-        return clips.make(self.tmp_dir / "clips", key, url, start, headers, length,
-                          copy=copy if length is None else None)
+        try:
+            return clips.make(self.tmp_dir / "clips", key, url, start, headers, length,
+                              copy=copy if length is None else None)
+        except RuntimeError as e:
+            if source not in ("youtube", "ytmusic") or "403" not in str(e):
+                raise
+            # YouTube refuses some direct addresses: let yt-dlp fetch it the way YouTube wants
+            log.info("YouTube refused the address for %s: downloading it with yt-dlp", source_id)
+            got = self.youtube.fetch_audio(source_id, self.tmp_dir / "yt-audio")
+            try:
+                return clips.make(self.tmp_dir / "clips", key, str(got), start, None, length,
+                                  copy="m4a" if length is None and got.suffix == ".m4a" else None)
+            finally:
+                got.unlink(missing_ok=True)
 
     def track_clip(self, tid: str, start: float | None) -> Path:
         """A clip of the downloaded file (what the library has now)."""
