@@ -46,35 +46,42 @@ struct RootView: View {
             GeometryReader { geo in
                 // a wide screen (iPhone Duo's inner display): a card of phone size by the right edge,
                 // not the whole screen; clear of the status bar, which sits over the right side there.
-                // A phone screen: a shorter card beside the side bar (or the rail), which stays in view.
+                // A phone screen: a shorter card in the middle.
                 let wide = geo.size.width > 520
-                ZStack(alignment: .trailing) {
+                ZStack(alignment: wide ? .trailing : .center) {
                     if showPlayer {
-                        // a tap anywhere outside the card puts it away
                         Color.black.opacity(wide ? 0.35 : 0.45)
                             .ignoresSafeArea()
-                            .contentShape(Rectangle())
-                            .onTapGesture { closeCard() }
+                            .allowsHitTesting(false)
                             .transition(.opacity)
                     }
                     if showPlayer {
                         PlayerCard { closeCard() }
-                            .frame(maxWidth: wide ? 430 : .infinity,
-                                   maxHeight: wide ? min(geo.size.height - 56, 880) : min(geo.size.height * 0.85, 700))
-                            .padding(.leading, wide ? 24 : 12)
-                            .padding(.trailing, wide ? 24 : 74)
-                            .padding(.top, wide ? 44 : 0)
-                            .padding(.bottom, wide ? 12 : 0)
+                            // taps on the card stay on the card (its buttons still work)
+                            .contentShape(RoundedRectangle(cornerRadius: 40, style: .continuous))
+                            .onTapGesture {}
+                            .frame(maxWidth: wide ? 430 : 360,
+                                   maxHeight: wide ? min(geo.size.height - 84, 880) : min(geo.size.height * 0.85, 700))
+                            .padding(.horizontal, wide ? 24 : 14)
+                            .padding(.top, wide ? 60 : 0)
+                            .padding(.bottom, wide ? 24 : 0)
                             .transition(.flyOut)
                             .zIndex(1)
                     }
                 }
-                .frame(width: geo.size.width, height: geo.size.height, alignment: .trailing)
+                .frame(width: geo.size.width, height: geo.size.height, alignment: wide ? .trailing : .center)
+                // a tap anywhere outside the card puts it away (the whole layer takes it, edges included)
+                .contentShape(Rectangle())
+                .onTapGesture { closeCard() }
+                .allowsHitTesting(showPlayer)
             }
+            .ignoresSafeArea()
         }
     }
 
+    /// The rail or the side bar's cover: opens the card, or puts it away when it's open.
     private func openCard() {
+        if showPlayer { closeCard(); return }
         withAnimation(.spring(duration: 0.5, bounce: 0.18)) { showPlayer = true }
     }
 
