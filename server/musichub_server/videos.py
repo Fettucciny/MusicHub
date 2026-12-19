@@ -67,6 +67,8 @@ def find(youtube, title: str, artist: str, duration: float | None) -> dict | Non
             continue                                       # another song
         if any(w in low and w not in title.lower() for w in NOT_IT):
             continue
+        if "版" in raw.replace("完整版", "").replace("官方版", "") and "版" not in title:
+            continue                                       # 摇滚版, 钢琴版...: another version of the song
         if not official:
             # a channel's upload: only an official video, by the singer (named in the title or channel)
             if not any(w in low for w in OFFICIAL):
