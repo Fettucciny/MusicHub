@@ -31,6 +31,12 @@ final class Player {
     @ObservationIgnored private var itemWatch: NSKeyValueObservation?
     @ObservationIgnored private var statusWatch: [ObjectIdentifier: NSKeyValueObservation] = [:]
     @ObservationIgnored private var shownItem: ObjectIdentifier?     // the item `index` was last matched to
+    // the line being sung, on CarPlay's album line (Settings > Lyrics on CarPlay)
+    @ObservationIgnored private var carLines: [LyricLine] = []
+    @ObservationIgnored private var carLinesFor: String?
+    @ObservationIgnored private var carLine: Int?
+    static let carLyricsKey = "lyricsOnCarPlay"
+    static var carLyricsOn: Bool { UserDefaults.standard.object(forKey: carLyricsKey) as? Bool ?? true }
     let downloads: Downloads
 
     init(downloads: Downloads) {
@@ -342,6 +348,46 @@ final class Player {
         let seconds = time.seconds
         if seconds.isFinite { elapsed = seconds }
         if let d = player.currentItem?.duration.seconds, d.isFinite, d > 0 { duration = d }
+        followLyrics()
+    }
+
+    // MARK: - The line being sung, on CarPlay
+
+    /// Settings changed: show or take away the line.
+    func carLyricsChanged() {
+        carLine = nil
+        updateNowPlaying()
+    }
+
+    private func followLyrics() {
+        guard Self.carLyricsOn, let track = current, !track.isStream else { return }
+        let key = "\(track.id)|\(track.updatedAt)"        // new lyrics on the server change updatedAt
+        if carLinesFor != key {
+            carLinesFor = key
+            carLines = []
+            carLine = nil
+            Task { [weak self] in
+                let text = await Lyrics.load(track: track)
+                guard let self, self.carLinesFor == key else { return }
+                let lines = text.map(Lyrics.parse) ?? []
+                self.carLines = Lyrics.isTimed(lines) ? lines : []      // plain lyrics can't follow the song
+            }
+            return
+        }
+        guard !carLines.isEmpty else { return }
+        let now = Lyrics.current(in: carLines, at: elapsed)
+        if now != carLine {
+            carLine = now
+            updateNowPlaying()
+        }
+    }
+
+    /// The album line: the line being sung when there is one (and it's wanted), else the album.
+    private func albumLine(_ track: Track) -> String {
+        guard Self.carLyricsOn, carLinesFor?.hasPrefix(track.id + "|") == true, let i = carLine,
+              carLines.indices.contains(i) else { return track.album }
+        let words = carLines[i].text.trimmingCharacters(in: .whitespaces)
+        return words.isEmpty ? track.album : "♪ " + words
     }
 
     private func activateSession() {
@@ -407,7 +453,7 @@ final class Player {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.displayArtist,
-            MPMediaItemPropertyAlbumTitle: track.album,
+            MPMediaItemPropertyAlbumTitle: albumLine(track),
             MPMediaItemPropertyPlaybackDuration: duration > 0 ? duration : (track.duration ?? 0),
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,

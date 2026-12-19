@@ -3,6 +3,8 @@ import UIKit
 
 struct SettingsView: View {
     @AppStorage(Appearance.key) private var appearance = Appearance.dark
+    @AppStorage(Player.carLyricsKey) private var carLyrics = true
+    @Environment(Player.self) private var player
     @Environment(Library.self) private var library
     @Environment(Downloads.self) private var downloads
     @State private var status: ServerStatus?
@@ -34,11 +36,15 @@ struct SettingsView: View {
                     Text("Drag to reorder. A song comes from the first source that has it; NetEase gives lossless with VIP, YouTube Music gives 256 kbps AAC with Premium.")
                 }.listRowBackground(Theme.row)
                 .environment(\.editMode, .constant(.active))
-                Section("Appearance") {
+                Section {
                     Picker("Theme", selection: $appearance) {
                         ForEach(Appearance.allCases, id: \.self) { Text($0.label).tag($0) }
                     }
                     .pickerStyle(.segmented)
+                    Toggle("Lyrics on CarPlay", isOn: $carLyrics)
+                        .onChange(of: carLyrics) { player.carLyricsChanged() }
+                } header: { Text("Appearance") } footer: {
+                    Text("CarPlay shows the line being sung where the album name goes (songs with timed lyrics).")
                 }.listRowBackground(Theme.row)
                 Section("Accounts") {
                     NavigationLink {
