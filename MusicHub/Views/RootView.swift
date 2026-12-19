@@ -43,15 +43,31 @@ struct RootView: View {
         .environment(\.openPlayer, OpenPlayer { openCard() })
         .overlay {
             // the player card, flown out of the rail over everything (the tab bar too)
-            if showPlayer {
-                Color.black.opacity(0.45).ignoresSafeArea()
-                    .onTapGesture { closeCard() }
-                    .transition(.opacity)
-                PlayerCard { closeCard() }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .transition(.flyOut)
-                    .zIndex(1)
+            GeometryReader { geo in
+                // a wide screen (iPhone Duo's inner display): a card of phone size by the right edge,
+                // not the whole screen; clear of the status bar, which sits over the right side there
+                let wide = geo.size.width > 520
+                ZStack(alignment: wide ? .trailing : .center) {
+                    if showPlayer {
+                        // a tap anywhere outside the card puts it away
+                        Color.black.opacity(wide ? 0.35 : 0.45)
+                            .ignoresSafeArea()
+                            .contentShape(Rectangle())
+                            .onTapGesture { closeCard() }
+                            .transition(.opacity)
+                    }
+                    if showPlayer {
+                        PlayerCard { closeCard() }
+                            .frame(maxWidth: wide ? 430 : .infinity,
+                                   maxHeight: wide ? min(geo.size.height - 56, 880) : .infinity)
+                            .padding(.horizontal, wide ? 24 : 10)
+                            .padding(.top, wide ? 44 : 6)
+                            .padding(.bottom, wide ? 12 : 6)
+                            .transition(.flyOut)
+                            .zIndex(1)
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height, alignment: wide ? .trailing : .center)
             }
         }
     }

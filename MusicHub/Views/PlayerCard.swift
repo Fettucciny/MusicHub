@@ -15,7 +15,9 @@ struct PlayerCard: View {
         GeometryReader { geo in
             ScrollView {
                 VStack(spacing: 0) {
-                    NowPlayingView(inCard: true, coverSize: min(geo.size.width - 48, geo.size.height * 0.4))
+                    NowPlayingView(inCard: true,
+                                   // what's left for the cover once the names, buttons and lyrics fit
+                                   coverSize: max(140, min(geo.size.width - 48, geo.size.height - 480)))
                         .frame(height: geo.size.height)
                     PlayerExtras()
                         .padding(.horizontal, 20)
