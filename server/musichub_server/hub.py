@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -135,7 +136,10 @@ class Hub:
             if not text or not path or not path.is_file() or (lyrics.is_synced(text) and not retime):
                 return
             plain = lyrics.untimed(text) if lyrics.is_synced(text) else text
-            lrc, share = align.align(path, plain, row["duration"] or 0.0, self.cfg.data_dir / "models")
+            texts = [plain] + (self._other_lyrics(dict(row), plain) if retime else [])
+            lrc, share, which = align.align_best(path, texts, row["duration"] or 0.0, self.cfg.data_dir / "models")
+            if lrc and which > 0:
+                log.info("lyrics of %s were another song's: using the ones that fit the recording", tid)
             now = self.db.track(tid)
             if lrc and now and now["lyrics"] == text:          # unchanged meanwhile
                 self.db.update_track(tid, lyrics=lrc)
@@ -149,6 +153,29 @@ class Hub:
         finally:
             with self._lock:
                 self._aligning.discard(tid)
+
+    def _other_lyrics(self, meta: dict, have: str) -> list[str]:
+        """Other lyrics under the song's name (NetEase, by title and every artist): the ones it has
+        may be another song's with the same title."""
+        if not self.netease.enabled:
+            return []
+        title = lyrics.clean_title(meta.get("title") or "") or meta.get("title") or ""
+        artists = re.sub(r"\s*[/&,、]\s*", " ", meta.get("artist") or "")
+        out, seen = [], {have}
+        try:
+            found = self.netease.search(f"{title} {artists}".strip(), 6)
+        except Unavailable:
+            return []
+        for cand in found:
+            try:
+                text = self.netease.lyrics(cand["source_id"])
+            except Unavailable:
+                continue
+            plain = lyrics.untimed(text) if text and lyrics.is_synced(text) else text
+            if plain and plain not in seen:
+                seen.add(plain)
+                out.append(plain)
+        return out
 
     def _safe(self, fn, *args) -> None:
         try:

@@ -151,14 +151,10 @@ def to_lrc(lines: list[str], times: list[float]) -> str:
     return "\n".join([MARK] + [stamp(t) + line for t, line in zip(times, lines)]) + "\n"
 
 
-def align(audio: Path, text: str, duration: float, models_dir: Path) -> tuple[str | None, float]:
-    """(LRC, share of lines heard) for plain lyrics `text` of the song in `audio`; LRC is None
-    when too little was heard to trust it."""
-    lines = plain_lines(text)
-    if len(lines) < 4:
-        return None, 0.0
+def hear(audio: Path, language_of: str, models_dir: Path) -> tuple[list[tuple[str, float]], float]:
+    """What's sung in `audio`: each transcribed character and when, and the audio's length."""
     model = _whisper(models_dir)
-    segments, info = model.transcribe(_samples(audio), language=language(text), word_timestamps=True,
+    segments, info = model.transcribe(_samples(audio), language=language(language_of), word_timestamps=True,
                                       vad_filter=False, condition_on_previous_text=False, beam_size=5)
     heard: list[tuple[str, float]] = []
     for seg in segments:
@@ -166,8 +162,31 @@ def align(audio: Path, text: str, duration: float, models_dir: Path) -> tuple[st
             cs = chars(w.word)
             step = (w.end - w.start) / max(1, len(cs))
             heard += [(c, w.start + i * step) for i, c in enumerate(cs)]
-    duration = duration or info.duration
-    times, share = line_times(lines, heard, duration)
-    log.info("aligned %s: %d of %d lines heard (%d chars transcribed)", audio.name,
-             round(share * len(lines)), len(lines), len(heard))
-    return (to_lrc(lines, times) if share >= MIN_HEARD else None), share
+    return heard, info.duration
+
+
+def align_best(audio: Path, texts: list[str], duration: float, models_dir: Path) -> tuple[str | None, float, int]:
+    """(LRC, share of lines heard, which text) for the lyrics in `texts` that best fit the song in
+    `audio` (heard once, then each text lined up with it): the lyrics found may be another song's
+    with the same name. LRC is None when too little was heard of any of them to trust it."""
+    texts = [t for t in texts if len(plain_lines(t)) >= 4]
+    if not texts:
+        return None, 0.0, -1
+    heard, length = hear(audio, texts[0], models_dir)
+    duration = duration or length
+    best = (None, 0.0, -1)
+    for i, text in enumerate(texts):
+        lines = plain_lines(text)
+        times, share = line_times(lines, heard, duration)
+        log.info("aligned %s with lyrics %d: %d of %d lines heard (%d chars transcribed)", audio.name, i,
+                 round(share * len(lines)), len(lines), len(heard))
+        if share > best[1]:
+            best = (to_lrc(lines, times), share, i)
+    return (best[0] if best[1] >= MIN_HEARD else None), best[1], best[2]
+
+
+def align(audio: Path, text: str, duration: float, models_dir: Path) -> tuple[str | None, float]:
+    """(LRC, share of lines heard) for plain lyrics `text` of the song in `audio`; LRC is None
+    when too little was heard to trust it."""
+    lrc, share, _ = align_best(audio, [text], duration, models_dir)
+    return lrc, share

@@ -224,7 +224,7 @@ struct NowPlayingView: View {
                     } else if timed && !estimated, let track = player.current, !track.isStream {
                         // lyrics timed for another recording (a live version, a video): time them again
                         Button { retime(track) } label: {
-                            Label("Out of time? Line them up with this recording", systemImage: "waveform")
+                            Label("Wrong or out of time? Fix them from this recording", systemImage: "waveform")
                         }
                         .font(.caption).foregroundStyle(.secondary)
                     }
