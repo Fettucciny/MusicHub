@@ -25,6 +25,8 @@ struct Track: Codable, Identifiable, Hashable, Sendable {
     var addedAt: Double
     var updatedAt: Double
     var hasLyrics: Bool?
+    /// How loud the song is (LUFS, measured by the server), to play songs at one level.
+    var loudness: Double?
     /// The source the song was shared from, when the server can play a clip of it (Check Song).
     var originSource: String?
     /// A song not in the library, played from the server (For You, Search): its server path.

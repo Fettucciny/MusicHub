@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import files, links, lyrics, match
+from . import loudness, files, links, lyrics, match
 from .config import SOURCES, Config
 from .db import Database
 from .sources import Unavailable
@@ -43,6 +43,10 @@ class Hub:
         self.align_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="musichub-align",
                                              initializer=lambda: os.nice(10))
         self._aligning: set[str] = set()
+        # loudness (loudness.py): measured one song at a time, at low priority
+        self.loud_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="musichub-loud",
+                                            initializer=lambda: os.nice(10))
+        self._stream_loudness: dict[str, float | None] = {}
         self._align_skip_file = cfg.data_dir / "align_skip.json"
         if start_workers:
             self.disk_cleanup()     # half-finished downloads from before a restart
@@ -66,11 +70,41 @@ class Hub:
             self.pool.submit(self._safe, self.run_job, row[0])
         for tid in self.db.pending_tracks():
             self.queue_track(tid)
+        # songs from before loudness was kept, or whose file changed
+        for row in self.db.q("SELECT id FROM tracks WHERE deleted = 0 AND status IN ('ready', 'review') "
+                             "AND loudness IS NULL AND phone_path IS NOT NULL"):
+            self.queue_loudness(row["id"])
         skip = self._align_skipped()
         for row in self.db.q("SELECT id, lyrics FROM tracks WHERE deleted = 0 AND status IN ('ready', 'review') "
                              "AND lyrics IS NOT NULL AND lyrics != ''"):
             if not lyrics.is_synced(row["lyrics"]) and row["id"] not in skip:
                 self.queue_align(row["id"])
+
+    # ---- loudness ---------------------------------------------------------------------------
+    def queue_loudness(self, tid: str) -> None:
+        if self.start_workers:
+            self.loud_pool.submit(self._safe, self._measure_track, tid)
+
+    def _measure_track(self, tid: str) -> None:
+        row = self.db.track(tid)
+        if not row or not row["phone_path"] or not Path(row["phone_path"]).is_file():
+            return
+        value = loudness.measure(row["phone_path"])
+        if value is not None:
+            self.db.set_loudness(tid, round(value, 1))
+
+    def stream_loudness(self, source: str, source_id: str) -> float | None:
+        """The loudness of a song played without adding it, once its file is made (else None)."""
+        key = f"{source}:{source_id}"
+        if key in self._stream_loudness:
+            return self._stream_loudness[key]
+        made = clips.cached(self.tmp_dir / "clips", key, 0.0, None)
+        if not made:
+            return None
+        value = loudness.measure(made)
+        value = round(value, 1) if value is not None else None
+        self._stream_loudness[key] = value
+        return value
 
     # ---- lyrics timing ----------------------------------------------------------------------
     def _align_skipped(self) -> set[str]:
@@ -419,6 +453,8 @@ class Hub:
             original_path=str(original), phone_path=str(phone), phone_size=phone.stat().st_size,
             phone_codec=phone_codec, artwork=files.save_artwork(self.cfg.art_dir, cover), lyrics=text,
             match_score=score, status="ready" if score >= match.AUTO_ACCEPT else "review", error=None)
+        self.db.set_loudness(tid, None)
+        self.queue_loudness(tid)
         log.info("ready: %s – %s from %s (%.2f)", meta["artist"], meta["title"], cand["source"], score)
 
     def _metadata(self, want: dict, cand: dict) -> dict:

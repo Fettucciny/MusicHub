@@ -4,6 +4,7 @@ import UIKit
 struct SettingsView: View {
     @AppStorage(Appearance.key) private var appearance = Appearance.dark
     @AppStorage(Player.carLyricsKey) private var carLyrics = true
+    @AppStorage(Leveling.key) private var evenVolume = true
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
     @Environment(Downloads.self) private var downloads
@@ -53,6 +54,12 @@ struct SettingsView: View {
                         .onChange(of: carLyrics) { player.carLyricsChanged() }
                 } header: { Text("Appearance") } footer: {
                     Text("CarPlay shows the line being sung where the album name goes (songs with timed lyrics).")
+                }.listRowBackground(Theme.row)
+                Section {
+                    Toggle("Even Out Volume", isOn: $evenVolume)
+                        .onChange(of: evenVolume) { player.levelingChanged() }
+                } header: { Text("Playback") } footer: {
+                    Text("Plays every song at about the same volume, as other music apps do. Songs mastered loud are turned down.")
                 }.listRowBackground(Theme.row)
                 Section("Accounts") {
                     NavigationLink {

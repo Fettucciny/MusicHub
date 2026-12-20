@@ -443,3 +443,22 @@ def test_lyrics_for_a_song_not_in_the_library(client, monkeypatch):
     assert r.status_code == 200 and r.text == "[00:01.00]hello"
     assert seen["netease_id"] == "123" and seen["meta"]["title"] == "我还想她"
     assert client.get("/v1/lyrics", headers=H).status_code == 400
+
+
+def test_loudness_is_measured_and_kept(tmp_path):
+    import shutil, subprocess
+    from musichub_server import loudness
+    from musichub_server.db import Database, track_json
+    if shutil.which("ffmpeg"):
+        tone = tmp_path / "tone.m4a"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=5",
+                        "-af", "volume=0.5", str(tone)], check=True)
+        v = loudness.measure(tone)
+        assert v is not None and -35 < v < -20
+    db = Database(tmp_path / "db.sqlite")
+    tid = db.add_track({"title": "a", "artist": "b", "source": "netease", "source_id": "1"}, None)
+    before = db.track(tid)
+    db.set_loudness(tid, -8.5)
+    after = db.track(tid)
+    assert track_json(after)["loudness"] == -8.5
+    assert after["rev"] > before["rev"] and after["updated_at"] == before["updated_at"]

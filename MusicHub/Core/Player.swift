@@ -215,7 +215,25 @@ final class Player {
             guard item.status == .failed else { return }
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.itemFailed(item) } }
         }
+        level(item, for: track)
         return item
+    }
+
+    /// Every song at about the same loudness (Settings > Even Out Volume; see Leveling).
+    private func level(_ item: AVPlayerItem, for track: Track) {
+        let volume = Leveling.volume(for: track.loudness)
+        Task { await Leveling.apply(volume, to: item) }
+        if track.isStream, track.loudness == nil, let source = track.source, let sid = track.sourceId {
+            Task { await Leveling.follow(stream: source, sid, item: item) }
+        }
+    }
+
+    /// Even Out Volume was switched: the songs already lined up follow at once.
+    func levelingChanged() {
+        for item in player.items() {
+            guard let id = itemTrack[ObjectIdentifier(item)], let track = queue.first(where: { $0.id == id }) else { continue }
+            level(item, for: track)
+        }
     }
 
     private func makeItem(for track: Track) -> AVPlayerItem? {

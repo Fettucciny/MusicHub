@@ -47,7 +47,7 @@ CREATE INDEX IF NOT EXISTS plays_track ON plays(track_id);
 
 TRACK_FIELDS = ("id", "title", "artist", "album", "album_artist", "track_no", "year", "duration", "isrc",
                 "source", "source_id", "codec", "bitrate", "sample_rate", "phone_size", "phone_codec",
-                "artwork", "status", "error", "match_score", "origin_url", "added_at", "updated_at")
+                "artwork", "status", "error", "match_score", "origin_url", "added_at", "updated_at", "loudness")
 
 
 def new_id() -> str:
@@ -69,6 +69,9 @@ class Database:
             for col in ("choices", "chosen"):
                 if col not in have:
                     self._conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} TEXT")
+            # added later: the song's loudness in LUFS (loudness.py), for playing songs at one level
+            if "loudness" not in {r[1] for r in self._conn.execute("PRAGMA table_info(tracks)")}:
+                self._conn.execute("ALTER TABLE tracks ADD COLUMN loudness REAL")
 
     # ---- plumbing -------------------------------------------------------------------------
     def q(self, sql: str, args: Iterable[Any] = ()) -> list[sqlite3.Row]:
@@ -144,6 +147,12 @@ class Database:
             fields["rev"] = self.next_rev()
             cols = ", ".join(f"{k} = ?" for k in fields)
             self.x(f"UPDATE tracks SET {cols} WHERE id = ?", (*fields.values(), tid))
+
+    def set_loudness(self, tid: str, value: float | None) -> None:
+        """Keep the song's loudness. It reaches the phone with the next sync (a new rev), but
+        updated_at stays: nothing about the file or the lyrics changed."""
+        with self._lock:
+            self.x("UPDATE tracks SET loudness = ?, rev = ? WHERE id = ?", (value, self.next_rev(), tid))
 
     def track(self, tid: str) -> sqlite3.Row | None:
         return self.one("SELECT * FROM tracks WHERE id = ? AND deleted = 0", (tid,))

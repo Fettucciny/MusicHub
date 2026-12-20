@@ -265,6 +265,14 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
         or Search before adding it. Made on the first request (a few seconds), then kept a day."""
         return clip_response(lambda: hub.listen(source, source_id))
 
+    @app.get("/v1/listen/{source}/{source_id}/loudness", dependencies=[v1])
+    def listen_loudness(source: str, source_id: str):
+        """How loud the song is (LUFS), once /v1/listen has made it; 404 until then."""
+        value = hub.stream_loudness(source, source_id)
+        if value is None:
+            raise HTTPException(404, "not made yet")
+        return {"loudness": value}
+
     def song_for(track_id, source, source_id, title, artist, duration) -> dict:
         if track_id:
             return dict(track_or_404(track_id))
