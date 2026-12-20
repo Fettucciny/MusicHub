@@ -137,6 +137,7 @@ class Hub:
                 return
             plain = lyrics.untimed(text) if lyrics.is_synced(text) else text
             texts = [plain] + (self._other_lyrics(dict(row), plain) if retime else [])
+            log.info("timing lyrics of %s: %d candidates", tid, len(texts))
             lrc, share, which = align.align_best(path, texts, row["duration"] or 0.0, self.cfg.data_dir / "models")
             if lrc and which > 0:
                 log.info("lyrics of %s were another song's: using the ones that fit the recording", tid)
@@ -164,12 +165,13 @@ class Hub:
         out, seen = [], {have}
         try:
             found = self.netease.search(f"{title} {artists}".strip(), 6)
-        except Unavailable:
+        except Exception as e:  # noqa: BLE001 (the lyrics it has are still tried)
+            log.warning("other lyrics for %s: %s", meta.get("title"), e)
             return []
         for cand in found:
             try:
                 text = self.netease.lyrics(cand["source_id"])
-            except Unavailable:
+            except Exception:  # noqa: BLE001
                 continue
             plain = lyrics.untimed(text) if text and lyrics.is_synced(text) else text
             if plain and plain not in seen:

@@ -85,7 +85,7 @@ def find(meta: dict, netease_id: str | None, netease, youtube=None, video_id: st
 
 
 _STAMP = re.compile(r"\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]")
-_CREDIT = re.compile(r"^(作词|作詞|作曲|编曲|編曲|制作人|製作人|出品|监制|監製|混音|母带|母帶|录音|錄音|和声|和聲|"
+_CREDIT = re.compile(r"^(演唱|原唱|音乐总监|音樂總監|乐队|樂隊|伴唱|作词|作詞|作曲|编曲|編曲|制作人|製作人|出品|监制|監製|混音|母带|母帶|录音|錄音|和声|和聲|"
                      r"吉他|贝斯|貝斯|鼓|键盘|鍵盤|弦乐|弦樂|OP|SP|Producer|Composer|Lyricist|Lyrics|Arranger|"
                      r"Mixing|Mastering)\s*[:：]", re.I)
 
