@@ -82,3 +82,26 @@ def find(meta: dict, netease_id: str | None, netease, youtube=None, video_id: st
         except Exception:  # noqa: BLE001 (lyrics are nice to have)
             pass
     return plain
+
+
+_STAMP = re.compile(r"\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]")
+_CREDIT = re.compile(r"^(作词|作詞|作曲|编曲|編曲|制作人|製作人|出品|监制|監製|混音|母带|母帶|录音|錄音|和声|和聲|"
+                     r"吉他|贝斯|貝斯|鼓|键盘|鍵盤|弦乐|弦樂|OP|SP|Producer|Composer|Lyricist|Lyrics|Arranger|"
+                     r"Mixing|Mastering)\s*[:：]", re.I)
+
+
+def untimed(text: str) -> str:
+    """Timed lyrics as plain lines (the times and the credits taken out), to be timed again from a
+    recording they weren't made for (a live version, a video)."""
+    out = []
+    for line in (text or "").splitlines():
+        line = _STAMP.sub("", line).strip()
+        if line and not (line.startswith("[") and line.endswith("]")) and not _CREDIT.match(line):
+            out.append(line)
+    return "\n".join(out)
+
+
+def is_live(title: str) -> bool:
+    """A live performance (its own tempo and length: catalog lyrics' times won't fit it)."""
+    t = (title or "").lower()
+    return any(w in t for w in ("live", "现场", "現場", "演唱会", "演唱會", "concert"))

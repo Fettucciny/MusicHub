@@ -115,7 +115,7 @@ struct NowPlayingView: View {
                         estimated = text?.contains("[re:MusicHub aligned]") ?? false
                         lyricsState = lines.isEmpty ? .none : .loaded
                     }
-                    if Lyrics.isTimed(lines) { timing = false }
+                    if Lyrics.isTimed(lines) && (!timing || estimated) { timing = false }
                 }
                 .task(id: timing) {
                     // while the server times the lyrics (a minute or two), look for them now and then
@@ -212,9 +212,21 @@ struct NowPlayingView: View {
                 let now = Lyrics.current(in: lines, at: player.elapsed)
                 let timed = Lyrics.isTimed(lines)
                 VStack(alignment: .leading, spacing: 14) {
-                    if timed && estimated {
+                    if timed && estimated && !timing {
                         Label("Timed by MusicHub from the song", systemImage: "waveform")
                             .font(.caption2).foregroundStyle(.tertiary)
+                    }
+                    if timed && timing {
+                        Label("MusicHub is lining these lyrics up with this recording. They'll follow along in a minute or two.",
+                              systemImage: "waveform.badge.magnifyingglass")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .symbolEffect(.pulse, options: .repeating)
+                    } else if timed && !estimated, let track = player.current, !track.isStream {
+                        // lyrics timed for another recording (a live version, a video): time them again
+                        Button { retime(track) } label: {
+                            Label("Out of time? Line them up with this recording", systemImage: "waveform")
+                        }
+                        .font(.caption).foregroundStyle(.secondary)
                     }
                     if !timed && !lines.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
@@ -283,6 +295,16 @@ struct NowPlayingView: View {
                     EmptyView()
                 }
             }
+        }
+    }
+
+    private func retime(_ track: Track) {
+        Task {
+            guard let api = try? API(),
+                  var req = try? api.request("v1/tracks/\(track.id)/lyrics/align", method: "POST",
+                                             query: [URLQueryItem(name: "retime", value: "true")]) else { return }
+            req.timeoutInterval = 20
+            if (try? await api.send(req)) != nil { withAnimation { timing = true } }
         }
     }
 

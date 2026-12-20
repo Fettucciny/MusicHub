@@ -462,3 +462,10 @@ def test_loudness_is_measured_and_kept(tmp_path):
     after = db.track(tid)
     assert track_json(after)["loudness"] == -8.5
     assert after["rev"] > before["rev"] and after["updated_at"] == before["updated_at"]
+
+
+def test_timed_lyrics_can_be_timed_again():
+    from musichub_server import lyrics
+    text = "[00:00.00] 作曲 : 高枫\n[00:14.08]\n[00:26.60]罗：你的双眼是否已经看见\n[ti:x]\n[00:32.65]最真的心它就在你身边"
+    assert lyrics.untimed(text) == "罗：你的双眼是否已经看见\n最真的心它就在你身边"
+    assert lyrics.is_live("只要有你(Live 2026)") and lyrics.is_live("晴天 现场版") and not lyrics.is_live("晴天")

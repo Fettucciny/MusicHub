@@ -251,13 +251,14 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
         return clip_response(lambda: hub.clip_of(source, source_id, start))
 
     @app.post("/v1/tracks/{tid}/lyrics/align", dependencies=[v1])
-    def align_lyrics(tid: str):
+    def align_lyrics(tid: str, retime: bool = False):
         """Time the song's plain lyrics from the song itself (align.py), in the background: the
-        track's lyrics change when it's done (a minute or two)."""
+        track's lyrics change when it's done (a minute or two). `retime`: timed lyrics that don't
+        fit this recording are timed again."""
         row = track_or_404(tid)
         if not row["lyrics"]:
             raise HTTPException(404, "this song has no lyrics to time")
-        return {"queued": hub.queue_align(tid)}
+        return {"queued": hub.queue_align(tid, retime=retime)}
 
     @app.get("/v1/listen/{source}/{source_id}", dependencies=[v1])
     def listen(source: str, source_id: str):

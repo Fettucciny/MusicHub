@@ -114,25 +114,28 @@ class Hub:
         except (OSError, ValueError):
             return set()
 
-    def queue_align(self, tid: str) -> bool:
-        """Give the song's plain lyrics times, in the background. False: not done here."""
+    def queue_align(self, tid: str, retime: bool = False) -> bool:
+        """Give the song's plain lyrics times, in the background. False: not done here. `retime`:
+        lyrics that have times already, but for another recording (a live version, a video), are
+        timed again from this one."""
         if not self.start_workers or os.environ.get("MUSICHUB_ALIGN", "1") == "0":
             return False
         with self._lock:
             if tid in self._aligning:
                 return True
             self._aligning.add(tid)
-        self.align_pool.submit(self._safe, self._align, tid)
+        self.align_pool.submit(self._safe, self._align, tid, retime)
         return True
 
-    def _align(self, tid: str) -> None:
+    def _align(self, tid: str, retime: bool = False) -> None:
         try:
             row = self.db.track(tid)
             text = row["lyrics"] if row else None
             path = Path(row["original_path"]) if row and row["original_path"] else None
-            if not text or lyrics.is_synced(text) or not path or not path.is_file():
+            if not text or not path or not path.is_file() or (lyrics.is_synced(text) and not retime):
                 return
-            lrc, share = align.align(path, text, row["duration"] or 0.0, self.cfg.data_dir / "models")
+            plain = lyrics.untimed(text) if lyrics.is_synced(text) else text
+            lrc, share = align.align(path, plain, row["duration"] or 0.0, self.cfg.data_dir / "models")
             now = self.db.track(tid)
             if lrc and now and now["lyrics"] == text:          # unchanged meanwhile
                 self.db.update_track(tid, lyrics=lrc)
@@ -371,8 +374,13 @@ class Hub:
         try:
             self._process(tid)
             row = self.db.track(tid)
-            if row and row["status"] in ("ready", "review") and row["lyrics"] and not lyrics.is_synced(row["lyrics"]):
-                self.queue_align(tid)
+            if row and row["status"] in ("ready", "review") and row["lyrics"]:
+                if not lyrics.is_synced(row["lyrics"]):
+                    self.queue_align(tid)
+                elif (row["source"] == "bilibili" or lyrics.is_live(row["title"])) \
+                        and "[re:MusicHub aligned]" not in row["lyrics"]:
+                    # a video or a live performance: the lyrics' times are the studio version's
+                    self.queue_align(tid, retime=True)
         except Exception as e:  # noqa: BLE001 (never leave a song stuck at "downloading")
             log.exception("process_track(%s) failed", tid)
             self.db.update_track(tid, status="failed", error=f"{type(e).__name__}: {e}"[:500])
