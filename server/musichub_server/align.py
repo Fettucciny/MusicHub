@@ -16,7 +16,6 @@ import os
 import re
 import subprocess
 import threading
-from difflib import SequenceMatcher
 from pathlib import Path
 
 log = logging.getLogger("musichub")
@@ -86,6 +85,30 @@ def plain_lines(text: str) -> list[str]:
     return out
 
 
+def _matches(a: list[str], b: list[str]) -> list[tuple[int, int]]:
+    """The characters of `a` and `b` that line up, in order (longest common subsequence, over the
+    whole song: a part sung twice goes with the lyrics' first copy, then the second; matching the
+    longest run first, as difflib does, can pair the first copy with the second time it's sung)."""
+    from array import array
+    n, m = len(a), len(b)
+    rows = [array("H", [0]) * (m + 1)]
+    for i in range(1, n + 1):
+        prev, row, ai = rows[-1], array("H", [0]) * (m + 1), a[i - 1]
+        for j in range(1, m + 1):
+            row[j] = prev[j - 1] + 1 if ai == b[j - 1] else (prev[j] if prev[j] >= row[j - 1] else row[j - 1])
+        rows.append(row)
+    out = []
+    i, j = n, m
+    while i and j:
+        if a[i - 1] == b[j - 1] and rows[i][j] == rows[i - 1][j - 1] + 1:
+            out.append((i - 1, j - 1)); i -= 1; j -= 1
+        elif rows[i - 1][j] >= rows[i][j - 1]:
+            i -= 1
+        else:
+            j -= 1
+    return out[::-1]
+
+
 def line_times(lines: list[str], heard: list[tuple[str, float]], duration: float) -> tuple[list[float], float]:
     """A start time for each line, from `heard` (each transcribed character and when), and the share
     of lines that were heard."""
@@ -95,16 +118,14 @@ def line_times(lines: list[str], heard: list[tuple[str, float]], duration: float
         cs = chars(line)
         lyric += cs
         owner += [i] * len(cs)
-    sm = SequenceMatcher(None, lyric, [c for c, _ in heard], autojunk=False)
     first: dict[int, tuple[int, float]] = {}  # line -> (position of its first heard char, time)
     count = [0] * len(lines)
-    for a, b, n in sm.get_matching_blocks():
-        for k in range(n):
-            line = owner[a + k]
-            count[line] += 1
-            if line not in first:
-                pos = (a + k) - owner.index(line)
-                first[line] = (pos, heard[b + k][1])
+    for i, j in _matches(lyric, [c for c, _ in heard]):
+        line = owner[i]
+        count[line] += 1
+        if line not in first:
+            pos = i - owner.index(line)
+            first[line] = (pos, heard[j][1])
     sizes = [max(1, len(chars(l))) for l in lines]
     anchors: dict[int, float] = {}
     last = -1.0
