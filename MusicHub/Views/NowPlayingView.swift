@@ -11,6 +11,7 @@ struct NowPlayingView: View {
     @State private var timing = false           // the server is timing them now
     @State private var showLyrics = false
     @State private var showQueue = false
+    @State private var editing = false
     @State private var lines: [LyricLine] = []
     @State private var lyricsState = LyricsState.loading
     @State private var followPausedUntil = Date.distantPast   // the user is scrolling the lyrics
@@ -59,8 +60,20 @@ struct NowPlayingView: View {
                         }
                     }
                     Spacer(minLength: 8)
-                    if let c = track.asCandidate { AddButton(candidate: c, adder: adder, size: .title) }
+                    if let c = track.asCandidate {
+                        AddButton(candidate: c, adder: adder, size: .title)
+                    } else {
+                        // a library song: fix its title, artist or album (the file's tags follow)
+                        Button { editing = true } label: {
+                            Image(systemName: "pencil").font(.title3.weight(.semibold))
+                                .frame(width: 40, height: 40)
+                                .background(.white.opacity(0.12), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Edit Details")
+                    }
                 }
+                .sheet(isPresented: $editing) { EditTrackView(track: track) }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .id("names" + track.id)
                 .transition(.opacity.combined(with: .offset(y: 6)))
