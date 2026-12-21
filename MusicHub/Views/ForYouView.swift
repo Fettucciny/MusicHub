@@ -8,7 +8,6 @@ import UIKit
 struct ForYouView: View {
     @Environment(Library.self) private var library
     @Environment(Player.self) private var player
-    @Environment(Downloads.self) private var downloads
     @State private var sections: [DiscoverSection] = []
     @State private var loading = false
     @State private var error: String?
@@ -95,7 +94,7 @@ struct ForYouView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 28) {
                     header
-                    if !library.songs.isEmpty { jumpBackIn }
+                    if !library.songs.isEmpty { yourLibrary }
                     if sections.isEmpty && loading {
                         ForEach(0..<3, id: \.self) { _ in placeholderShelf }
                     }
@@ -150,23 +149,24 @@ struct ForYouView: View {
         }
     }
 
-    /// The songs added lately, to play straight away.
-    private var jumpBackIn: some View {
-        let recent = Array(library.songs.filter { downloads.isDownloaded($0) }.prefix(12))
+    /// The whole library, newest first. A song tapped here plays with all of it as the queue, so
+    /// next, shuffle and repeat go through every song.
+    private var yourLibrary: some View {
+        let songs = library.songs.filter { player.canPlay($0) }
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Recently added").font(.title3.bold())
+                Text("Your library").font(.title3.bold())
                 Spacer()
                 Button {
-                    player.play(library.songs, shuffled: true)
+                    player.play(songs, shuffled: true)
                 } label: { Label("Shuffle all", systemImage: "shuffle") }
                 .font(.subheadline)
             }
             .padding(.horizontal)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 14) {
-                    ForEach(recent) { track in
-                        Button { player.play(recent, startAt: track) } label: {
+                    ForEach(songs) { track in
+                        Button { player.play(songs, startAt: track) } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 ZStack(alignment: .bottomTrailing) {
                                     ArtworkView(name: track.artwork, size: 130, corner: 10)

@@ -518,8 +518,8 @@ final class Player {
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
-            MPNowPlayingInfoPropertyPlaybackQueueIndex: index,
-            MPNowPlayingInfoPropertyPlaybackQueueCount: queue.count,
+            // no queue index and count: CarPlay writes them in its corner ("MusicHub 1 of 231"),
+            // where they're cut off at the edge of the screen
             MPNowPlayingInfoPropertyExternalContentIdentifier: track.id,
         ]
         if let year = track.year { info[MPMediaItemPropertyReleaseDate] = DateComponents(calendar: .current, year: year).date }
