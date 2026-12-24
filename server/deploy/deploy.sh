@@ -18,6 +18,7 @@ NAME=musichub-server
 PORT=8486
 NCM_IMAGE=moefurina/ncm-api:4.42.0
 POT_IMAGE=brainicism/bgutil-ytdlp-pot-provider:2.0.2
+ICONS=https://raw.githubusercontent.com/Fettucciny/MusicHub/main/server/icons
 
 cd "$(dirname "$0")/.."     # server/
 version=$(git rev-parse --short HEAD 2>/dev/null || echo dev)
@@ -32,19 +33,29 @@ echo "building $NAME:$version on the server…"
 tar --exclude=.venv --exclude=data --exclude=music --exclude=__pycache__ --exclude=tests -czf - . \
   | ssh -o BatchMode=yes "$HOST" "docker build -q -t $NAME:$version -" >/dev/null
 
-ssh -o BatchMode=yes "$HOST" bash -s -- "$APPDATA" "$MUSIC" "$NAME" "$PORT" "$version" "$NCM_IMAGE" "$POT_IMAGE" <<'REMOTE'
+# Unraid's Docker tab shows the icons from this cache and only fetches a label's URL when one is missing
+# there. Put ours in directly, so a new icon shows at once. (Drawn by tools/make_docker_icons.py.)
+tar -czf - -C icons . | ssh -o BatchMode=yes "$HOST" '
+  set -e; tmp=$(mktemp -d); trap "rm -rf $tmp" EXIT; tar -xzf - -C "$tmp"
+  for dir in /var/lib/docker/unraid/images /usr/local/emhttp/state/plugins/dynamix.docker.manager/images; do
+    mkdir -p "$dir"
+    for f in "$tmp"/*.png; do install -m 644 "$f" "$dir/$(basename "$f" .png)-icon.png"; done
+  done' || echo "could not install the Docker tab icons (carrying on)"
+
+ssh -o BatchMode=yes "$HOST" bash -s -- "$APPDATA" "$MUSIC" "$NAME" "$PORT" "$version" "$NCM_IMAGE" "$POT_IMAGE" "$ICONS" <<'REMOTE'
 set -euo pipefail
-APPDATA=$1 MUSIC=$2 NAME=$3 PORT=$4 VERSION=$5 NCM_IMAGE=$6 POT_IMAGE=$7
+APPDATA=$1 MUSIC=$2 NAME=$3 PORT=$4 VERSION=$5 NCM_IMAGE=$6 POT_IMAGE=$7 ICONS=$8
 mkdir -p "$APPDATA/data" "$MUSIC"
 chown 99:100 "$APPDATA/data" "$MUSIC"
 chmod 600 "$APPDATA/musichub.env"
 
 helper() {   # name image host-port container-port
-  if [ "$(docker inspect --format '{{.Config.Image}}' "$1" 2>/dev/null)" != "$2" ]; then
+  local icon="$ICONS/$1.png"
+  if [ "$(docker inspect --format '{{.Config.Image}} {{index .Config.Labels "net.unraid.docker.icon"}}' "$1" 2>/dev/null)" != "$2 $icon" ]; then
     docker rm -f "$1" >/dev/null 2>&1 || true
     docker run -d --name "$1" --restart unless-stopped -p "172.17.0.1:$3:$4" \
       --memory 512m --pids-limit 256 --security-opt no-new-privileges \
-      --label net.unraid.docker.managed=musichub "$2" >/dev/null
+      --label net.unraid.docker.managed=musichub --label net.unraid.docker.icon="$icon" "$2" >/dev/null
     echo "started $1 ($2)"
   fi
 }
@@ -66,6 +77,7 @@ start() {   # start the server from image $1
     --cap-drop ALL --security-opt no-new-privileges \
     --memory 2g --pids-limit 256 \
     --label net.unraid.docker.webui="http://[IP]:[PORT:$PORT]/health" \
+    --label net.unraid.docker.icon="$ICONS/$NAME.png" \
     "$1" >/dev/null
 }
 healthy() {
