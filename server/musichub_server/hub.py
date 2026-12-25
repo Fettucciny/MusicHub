@@ -198,10 +198,12 @@ class Hub:
         return jid
 
     # ---- jobs: link -> wanted songs ---------------------------------------------------------
-    def resolve(self, link: links.Link, chosen: list[int] | None = None) -> tuple[str | None, list[dict]]:
+    def resolve(self, link: links.Link, chosen: list[int] | None = None,
+                note: dict | None = None) -> tuple[str | None, list[dict]]:
         """(playlist name for a list, the songs wanted). Song dicts carry the shared item's
         source and id, so a song already on that source can be taken as it is. A Bilibili video
-        with several episodes raises ChooseEpisode until `chosen` says which."""
+        with several episodes raises ChooseEpisode until `chosen` says which. `note` gets a
+        playlist's real length ("total") when the source tells it."""
         if link.source == "bilibili":
             if link.kind == "short":
                 target = links.parse(self.bilibili.resolve_short(link.id))
@@ -239,7 +241,10 @@ class Hub:
             if link.kind == "album":
                 return self.apple.album(link.id, country)
             if link.kind == "playlist":
-                return self.apple.playlist(link.url, country)
+                name, songs, total = self.apple.playlist(link.url, country)
+                if note is not None:
+                    note["total"] = total
+                return name, songs
             raise Unavailable("That Apple Music link isn't a song, album or playlist")
         return None, [{"query": link.id, "title": link.id, "artist": ""}]
 
@@ -254,7 +259,8 @@ class Hub:
             return
         try:
             chosen = json.loads(job["chosen"]) if job["chosen"] else None
-            list_name, wanted = self.resolve(link, chosen)
+            note: dict = {}
+            list_name, wanted = self.resolve(link, chosen, note)
         except ChooseEpisode as c:
             # which episode is the song: the user picks in the app (POST /v1/jobs/{id}/choose)
             self.db.update_job(jid, status="choose", title=c.video["title"],
@@ -284,6 +290,8 @@ class Hub:
                 self.queue_track(tid)
         msg = f"{added} new song{'s' if added != 1 else ''}" + (f", {len(wanted) - added} already in the library"
                                                                if len(wanted) - added else "")
+        if (note.get("total") or 0) > len(wanted):
+            msg += f". Only {len(wanted)} of the list's {note['total']} could be read"
         self.db.update_job(jid, status="done", message=msg, title=title, total=len(wanted), playlist_id=pid)
 
     def choose(self, jid: str, pages: list[int]) -> None:
@@ -412,10 +420,17 @@ class Hub:
                     self.queue_align(tid, retime=True)
         except Exception as e:  # noqa: BLE001 (never leave a song stuck at "downloading")
             log.exception("process_track(%s) failed", tid)
-            self.db.update_track(tid, status="failed", error=f"{type(e).__name__}: {e}"[:500])
+            self._fail(tid, f"{type(e).__name__}: {e}"[:500])
         finally:
             with self._lock:
                 self._busy.discard(tid)
+
+    def _fail(self, tid: str, error: str) -> None:
+        """No (new) file. A song that has one already keeps it, to be checked: the phone drops failed songs."""
+        row = self.db.track(tid)
+        if row:
+            has_file = row["original_path"] and Path(row["original_path"]).is_file()
+            self.db.update_track(tid, status="review" if has_file else "failed", error=error)
 
     def _process(self, tid: str) -> None:
         row = self.db.track(tid)
@@ -428,7 +443,7 @@ class Hub:
         unsure: list[tuple[float, str, dict]] = []   # matches to check, tried only if no source is sure
 
         def fetch(source: str, c: dict) -> object:
-            self.db.update_track(tid, status="downloading", source=source, source_id=c["source_id"])
+            self.db.update_track(tid, status="downloading")
             return self._client(source).download(c, tmp)
 
         for source in self.order_for(want):
@@ -461,7 +476,7 @@ class Hub:
             except Exception as e:  # noqa: BLE001
                 reasons.append(f"{source}: {e}"[:200])
         if not got:
-            self.db.update_track(tid, status="failed", error="; ".join(reasons) or "no source is set up")
+            self._fail(tid, "; ".join(reasons) or "no source is set up")
             return
         if cand.get("_named"):       # found under another store's name: that's the song's own name
             want = {**want, **cand.pop("_named")}
@@ -476,8 +491,11 @@ class Hub:
             files.tag(got.path, meta, cover, text)
         except Exception:  # noqa: BLE001 (tags are nice to have)
             log.exception("tagging %s", got.path)
+        if not self.db.track(tid):       # deleted while it was downloading
+            got.path.unlink(missing_ok=True)
+            return
         old = (row["original_path"], row["phone_path"])
-        original = files.move_into_library(got.path, self.cfg.music_dir, meta)
+        original = files.move_into_library(got.path, self.cfg.music_dir, meta, Path(old[0]) if old[0] else None)
         phone, phone_codec = files.phone_copy(original, info["codec"], self.cfg.phone_dir, tid, self.cfg.phone_bitrate)
         for p in old:
             if p and Path(p) not in (original, phone):
@@ -490,6 +508,10 @@ class Hub:
             original_path=str(original), phone_path=str(phone), phone_size=phone.stat().st_size,
             phone_codec=phone_codec, artwork=files.save_artwork(self.cfg.art_dir, cover), lyrics=text,
             match_score=score, status="ready" if score >= match.AUTO_ACCEPT else "review", error=None)
+        if not self.db.track(tid):       # deleted while it was being filed
+            original.unlink(missing_ok=True)
+            phone.unlink(missing_ok=True)
+            return
         self.db.set_loudness(tid, None)
         self.queue_loudness(tid)
         log.info("ready: %s – %s from %s (%.2f)", meta["artist"], meta["title"], cand["source"], score)
@@ -502,6 +524,7 @@ class Hub:
         if want.get("query"):
             primary, other = cand, {}
         meta = {k: primary.get(k) or other.get(k) for k in ("title", "artist", "album", "track_no", "year", "duration")}
+        meta.update(want.get("edited") or {})       # what the user typed stays
         meta["title"] = meta["title"] or "Untitled"
         meta["artist"] = meta["artist"] or "Unknown Artist"
         return meta
@@ -556,8 +579,18 @@ class Hub:
         """Download a different version, chosen in the app (pinned to that source)."""
         cand = self.netease.details(source_id) if source == "netease" else self.youtube.details(source_id, source)
         cand["pin"] = True
+        row = self.db.track(tid)
+        cand["edited"] = json.loads(row["wanted"] or "{}").get("edited") if row else None
         self.db.update_track(tid, wanted=json.dumps(cand, ensure_ascii=False), status="queued", error=None)
         self.queue_track(tid)
+
+    def edit(self, tid: str, fields: dict) -> None:
+        """New title, artist or album; what changed is kept in `wanted` too, for the next download."""
+        row = self.db.track(tid)
+        want = json.loads(row["wanted"] or "{}")
+        want["edited"] = {**(want.get("edited") or {}), **{k: v for k, v in fields.items() if v != row[k]}}
+        self.db.update_track(tid, **fields, wanted=json.dumps(want, ensure_ascii=False))
+        self.pool.submit(self._safe, self.retag, tid)
 
     def retry(self, tid: str) -> None:
         self.db.update_track(tid, status="queued", error=None)
@@ -571,11 +604,10 @@ class Hub:
         files.tag(Path(row["original_path"]), dict(row), cover, row["lyrics"])
 
     def delete(self, tid: str, delete_files: bool) -> None:
-        row = self.db.track(tid)
-        if not row:
-            return
         self.db.delete_track(tid)
-        if delete_files:
+        # read after deleting: a download finishing right now has either filed its paths here or sees the deletion
+        row = self.db.one("SELECT phone_path, original_path FROM tracks WHERE id = ?", (tid,))
+        if delete_files and row:
             for p in (row["phone_path"], row["original_path"]):
                 if p:
                     Path(p).unlink(missing_ok=True)

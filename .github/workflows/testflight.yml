@@ -14,7 +14,7 @@ name: TestFlight
 on:
   push:
     branches: [main]
-    paths: [MusicHub/**, MusicHubShare/**, Shared/**, private/**, project.yml, .github/workflows/testflight.yml]
+    paths: [MusicHub/**, MusicHubShare/**, Shared/**, tests/**, private/**, project.yml, .github/workflows/testflight.yml]
   workflow_dispatch:
 
 concurrency:
@@ -36,6 +36,11 @@ jobs:
           XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
           sudo xcode-select -s "$XCODE/Contents/Developer"
           xcodebuild -version
+
+      - name: Test the play queue
+        run: |
+          swiftc -parse-as-library MusicHub/Core/QueueOrder.swift tests/QueueOrderTests.swift -o "$RUNNER_TEMP/queue-tests"
+          "$RUNNER_TEMP/queue-tests"
 
       - name: Generate project
         run: |

@@ -36,7 +36,7 @@ struct LibraryView: View {
             }
             .alert("New Playlist", isPresented: $newPlaylist) {
                 TextField("Name", text: $newName)
-                Button("Create") { let name = newName; newName = ""; Task { try? await library.createPlaylist(name: name) } }
+                Button("Create") { let name = newName; newName = ""; library.attempt { try await library.createPlaylist(name: name) } }
                 Button("Cancel", role: .cancel) { newName = "" }
             }
             .navigationDestination(for: Playlist.self) { PlaylistView(playlistId: $0.id) }
@@ -98,7 +98,7 @@ struct LibraryView: View {
                 }
             }
             .swipeActions {
-                Button("Delete", role: .destructive) { Task { try? await library.delete(playlist) } }
+                Button("Delete", role: .destructive) { library.attempt { try await library.delete(playlist) } }
             }
         }
     }
@@ -149,16 +149,16 @@ struct SongRow: View {
             Button { player.addToQueue(track) } label: { Label("Add to Queue", systemImage: "text.append") }
             Menu {
                 ForEach(library.sortedPlaylists) { p in
-                    Button(p.name) { Task { try? await library.add(track, to: p) } }
+                    Button(p.name) { library.attempt { try await library.add(track, to: p) } }
                 }
             } label: { Label("Add to Playlist", systemImage: "music.note.list") }
             Button { editing = true } label: { Label("Edit Details", systemImage: "pencil") }
             if let playlist {
                 Button(role: .destructive) {
-                    Task { try? await library.setTracks(playlist.trackIds.filter { $0 != track.id }, of: playlist) }
+                    library.attempt { try await library.setTracks(playlist.trackIds.filter { $0 != track.id }, of: playlist) }
                 } label: { Label("Remove from Playlist", systemImage: "minus.circle") }
             }
-            Button(role: .destructive) { Task { try? await library.delete(track) } } label: {
+            Button(role: .destructive) { library.attempt { try await library.delete(track) } } label: {
                 Label("Delete from Library", systemImage: "trash")
             }
         }
@@ -255,11 +255,11 @@ struct PlaylistView: View {
                         ids.move(fromOffsets: from, toOffset: to)
                         // keep songs still downloading on the server where they were (at the end)
                         let pending = playlist.trackIds.filter { !ids.contains($0) }
-                        Task { try? await library.setTracks(ids + pending, of: playlist) }
+                        library.attempt { [ids] in try await library.setTracks(ids + pending, of: playlist) }
                     }
                     .onDelete { offsets in
                         let remove = Set(offsets.map { tracks[$0].id })
-                        Task { try? await library.setTracks(playlist.trackIds.filter { !remove.contains($0) }, of: playlist) }
+                        library.attempt { try await library.setTracks(playlist.trackIds.filter { !remove.contains($0) }, of: playlist) }
                     }
                 let waiting = library.tracks(in: playlist).filter { !$0.isPlayable }
                 if !waiting.isEmpty {
@@ -276,7 +276,7 @@ struct PlaylistView: View {
             }
             .alert("Rename Playlist", isPresented: $renaming) {
                 TextField("Name", text: $name)
-                Button("Save") { Task { try? await library.rename(playlist, to: name) } }
+                Button("Save") { library.attempt { try await library.rename(playlist, to: name) } }
                 Button("Cancel", role: .cancel) {}
             }
         } else {

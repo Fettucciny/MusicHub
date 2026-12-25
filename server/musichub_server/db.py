@@ -172,7 +172,8 @@ class Database:
     def add_playlist(self, name: str, origin_url: str | None = None) -> str:
         now = time.time()
         pid = new_id()
-        self.x("INSERT INTO playlists VALUES (?, ?, ?, ?, ?, ?, 0)", (pid, name, origin_url, now, now, self.next_rev()))
+        with self._lock:
+            self.x("INSERT INTO playlists VALUES (?, ?, ?, ?, ?, ?, 0)", (pid, name, origin_url, now, now, self.next_rev()))
         return pid
 
     def playlist(self, pid: str) -> sqlite3.Row | None:
@@ -196,8 +197,11 @@ class Database:
             self.x("INSERT INTO playlist_tracks VALUES (?, ?, ?)", (pid, tid, pos))
             self.touch_playlist(pid)
 
-    def set_playlist_tracks(self, pid: str, track_ids: list[str]) -> None:
+    def set_playlist_tracks(self, pid: str, track_ids: list[str], before: list[str] | None = None) -> None:
+        """`before`: the list the app changed. Songs added here since then are kept, at the end."""
         with self._lock:
+            if before is not None:
+                track_ids = track_ids + [t for t in self.playlist_track_ids(pid) if t not in before]
             self.x("DELETE FROM playlist_tracks WHERE playlist_id = ?", (pid,))
             seen: set[str] = set()
             for pos, tid in enumerate(t for t in track_ids if not (t in seen or seen.add(t))):
@@ -227,17 +231,18 @@ class Database:
 
     # ---- sync -----------------------------------------------------------------------------
     def changes(self, since: int) -> dict:
-        tracks = self.q("SELECT * FROM tracks WHERE rev > ? ORDER BY rev", (since,))
-        playlists = self.q("SELECT * FROM playlists WHERE rev > ? ORDER BY rev", (since,))
-        return {
-            "rev": self.rev(),
-            "tracks": [track_json(t) for t in tracks if not t["deleted"]],
-            "deleted_tracks": [t["id"] for t in tracks if t["deleted"]],
-            "playlists": [{"id": p["id"], "name": p["name"], "origin_url": p["origin_url"],
-                           "created_at": p["created_at"], "track_ids": self.playlist_track_ids(p["id"])}
-                          for p in playlists if not p["deleted"]],
-            "deleted_playlists": [p["id"] for p in playlists if p["deleted"]],
-        }
+        with self._lock:        # a change made between these reads would be counted in rev but never sent
+            tracks = self.q("SELECT * FROM tracks WHERE rev > ? ORDER BY rev", (since,))
+            playlists = self.q("SELECT * FROM playlists WHERE rev > ? ORDER BY rev", (since,))
+            return {
+                "rev": self.rev(),
+                "tracks": [track_json(t) for t in tracks if not t["deleted"]],
+                "deleted_tracks": [t["id"] for t in tracks if t["deleted"]],
+                "playlists": [{"id": p["id"], "name": p["name"], "origin_url": p["origin_url"],
+                               "created_at": p["created_at"], "track_ids": self.playlist_track_ids(p["id"])}
+                              for p in playlists if not p["deleted"]],
+                "deleted_playlists": [p["id"] for p in playlists if p["deleted"]],
+            }
 
 
 def track_json(row: sqlite3.Row) -> dict:

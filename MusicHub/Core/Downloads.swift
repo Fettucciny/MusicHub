@@ -12,7 +12,6 @@ final class Downloads: NSObject {
     /// track id -> the server's phone_size when we downloaded it (a different size = a new version)
     private(set) var have: [String: Int] = [:]
     private(set) var active: [String: Double] = [:]     // track id -> progress 0...1
-    private(set) var failures: [String: String] = [:]
     var wifiOnly: Bool = UserDefaults.standard.object(forKey: "wifiOnly") as? Bool ?? false {
         didSet { UserDefaults.standard.set(wifiOnly, forKey: "wifiOnly"); kick() }
     }
@@ -78,7 +77,7 @@ final class Downloads: NSObject {
             Task { @MainActor in
                 for track in wanted.sorted(by: { $0.addedAt > $1.addedAt }) {
                     let current = self.have[track.id] == track.phoneSize && self.localURL(for: track) != nil
-                    guard !current, !running.contains(track.id) else { continue }
+                    guard !current, !running.contains(track.id), self.active[track.id] == nil else { continue }
                     guard var req = try? api.request("v1/tracks/\(track.id)/audio") else { continue }
                     req.allowsCellularAccess = !self.wifiOnly
                     let task = self.session.downloadTask(with: req)
@@ -100,7 +99,7 @@ final class Downloads: NSObject {
 
     fileprivate func finished(id: String, size: Int, error: String?) {
         active[id] = nil
-        if let error { failures[id] = error } else { failures[id] = nil; have[id] = size; save() }
+        if error == nil { have[id] = size; save() }       // failed: asked for again after the next sync
     }
 
     fileprivate func progress(id: String, value: Double) { active[id] = value }

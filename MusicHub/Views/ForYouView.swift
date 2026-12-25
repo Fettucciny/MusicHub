@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// For You: music to discover, from what the library holds (the server builds it: NetEase's daily
-/// picks, YouTube Music's radio after songs you have, more from your artists, the hot chart), and
+/// picks, popular songs in your styles, YouTube Music's radio after songs you play most), and
 /// a way back into the library. Tap a card to hear a clip; + adds it. Its search field searches
 /// every platform (SearchResults take the page's place while something is typed).
 struct ForYouView: View {

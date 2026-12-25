@@ -105,8 +105,6 @@ def file(youtube, video_id: str, dest_dir: Path) -> Path:
             "quiet": True, "no_warnings": True, "noplaylist": True, "noprogress": True,
             "retries": 3, "socket_timeout": 30,
         }
-        if youtube.cfg.pot_provider:
-            opts["extractor_args"] = {"youtubepot-bgutilhttp": {"base_url": [youtube.cfg.pot_provider]}}
         started = time.time()
         info = youtube._ytdlp(f"https://www.youtube.com/watch?v={video_id}", opts, download=True)
         got = Path((info.get("requested_downloads") or [{}])[0].get("filepath") or "")

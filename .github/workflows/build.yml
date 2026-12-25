@@ -6,7 +6,7 @@ name: Build
 
 on:
   pull_request:
-    paths: [MusicHub/**, MusicHubShare/**, Shared/**, project.yml, .github/workflows/build.yml]
+    paths: [MusicHub/**, MusicHubShare/**, Shared/**, tests/**, project.yml, .github/workflows/build.yml]
   workflow_dispatch:
 
 concurrency:
@@ -28,6 +28,11 @@ jobs:
           XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
           sudo xcode-select -s "$XCODE/Contents/Developer"
           xcodebuild -version
+
+      - name: Test the play queue
+        run: |
+          swiftc -parse-as-library MusicHub/Core/QueueOrder.swift tests/QueueOrderTests.swift -o "$RUNNER_TEMP/queue-tests"
+          "$RUNNER_TEMP/queue-tests"
 
       - name: Generate project
         run: |

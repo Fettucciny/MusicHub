@@ -37,6 +37,11 @@ struct Track: Codable, Identifiable, Hashable, Sendable {
     var isPlayable: Bool { status == "ready" || status == "review" || (isWorking && (phoneSize ?? 0) > 0) }
     var isWorking: Bool { ["queued", "matching", "downloading"].contains(status) }
     var displayArtist: String { artist.isEmpty ? "Unknown Artist" : artist }
+    /// Whose album it is: the album's artist, else (the server has none) the song's first artist.
+    var mainArtist: String {
+        if let albumArtist, !albumArtist.isEmpty { return albumArtist }
+        return artist.components(separatedBy: " / ").first ?? ""
+    }
     var displayAlbum: String { album.isEmpty ? "Singles" : album }
     /// File extension of the phone copy.
     var fileExtension: String { phoneCodec == "mp3" ? "mp3" : "m4a" }

@@ -82,7 +82,7 @@ final class Adder {
     }
 }
 
-/// A song from another platform: cover, names, where it's from, ▶ to hear a clip, + to add it.
+/// A song from another platform: cover, names, ▶ to hear a clip, + to add it.
 struct CandidateRow: View {
     @Environment(Library.self) private var library
     @Environment(Player.self) private var player
@@ -90,7 +90,6 @@ struct CandidateRow: View {
     let candidate: Candidate
     let clip: ClipPlayer
     let adder: Adder
-    var showSource = true
 
     var body: some View {
         HStack(spacing: 12) {
@@ -103,7 +102,6 @@ struct CandidateRow: View {
                 Text([candidate.artist, candidate.album ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 HStack(spacing: 6) {
-                    if showSource { SourceBadge(source: candidate.source) }
                     if let d = candidate.duration { Text(time(d)).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary) }
                 }
             }

@@ -1,10 +1,9 @@
 import SwiftUI
 import UIKit
 
+/// The first page of the player card (PlayerCard draws the background and the rounded edges).
 struct NowPlayingView: View {
-    /// The first page of the player card (PlayerCard draws the background and the rounded edges).
-    var inCard = false
-    var coverSize: CGFloat = 320
+    let coverSize: CGFloat
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
     @State private var estimated = false        // timed by MusicHub from the song, not by a lyrics site
@@ -81,7 +80,7 @@ struct NowPlayingView: View {
 
                 scrubber
                 controls
-                if inCard && !showLyrics { lyricLine }
+                if !showLyrics { lyricLine }
                 HStack {
                     Button { withAnimation { showLyrics.toggle(); showQueue = false } } label: {
                         Image(systemName: "quote.bubble").symbolVariant(showLyrics ? .fill : .none)
@@ -104,7 +103,7 @@ struct NowPlayingView: View {
                 }
                 .font(.title3)
                 .padding(.horizontal, 24)
-                .padding(.bottom, inCard ? 4 : 12)
+                .padding(.bottom, 4)
                 .task(id: "\(track.id)|\(track.updatedAt)") {
                     // the id changes when the server's copy does (lyrics just timed, say)
                     if lines.isEmpty { lyricsState = .loading }
@@ -127,23 +126,19 @@ struct NowPlayingView: View {
                     }
                     timing = false
                 }
-                if inCard {
-                    HStack {
-                        Text("Music video").font(.headline)
-                        Spacer()
-                        Label("Swipe up", systemImage: "chevron.up").font(.caption).foregroundStyle(.secondary)
-                            .labelStyle(.titleAndIcon)
-                    }
-                    .padding(.bottom, 14)
+                HStack {
+                    Text("Music video").font(.headline)
+                    Spacer()
+                    Label("Swipe up", systemImage: "chevron.up").font(.caption).foregroundStyle(.secondary)
+                        .labelStyle(.titleAndIcon)
                 }
+                .padding(.bottom, 14)
             } else {
                 ContentUnavailableView("Nothing playing", systemImage: "music.note")
             }
         }
         .padding(.horizontal, 24)
-        .background { if !inCard { NowPlayingBackground(name: player.current?.artwork) } }
         .environment(\.colorScheme, .dark)
-        .presentationDragIndicator(.hidden)
     }
 
     /// The line being sung (glowing) and the next one, under the buttons.

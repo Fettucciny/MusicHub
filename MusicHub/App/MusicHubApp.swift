@@ -31,10 +31,7 @@ struct MusicHubApp: App {
                 .environment(downloads)
                 .environment(player)
                 .preferredColorScheme(appearance.scheme)
-                .task {
-                    await library.sync()
-                    downloads.kick()
-                }
+                .task { await library.sync() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await library.sync() } }

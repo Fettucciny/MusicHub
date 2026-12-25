@@ -124,7 +124,8 @@ class Apple:
         songs = [named.get(s["source_id"]) or s for s in songs]
         return songs[0]["album"] or "Apple Music album", songs
 
-    def playlist(self, url: str, country: str | None = None) -> tuple[str, list[dict]]:
+    def playlist(self, url: str, country: str | None = None) -> tuple[str, list[dict], int | None]:
+        """(name, songs, how many the playlist has: the page of a very long one may hold only the first part)."""
         r = self.http.get(url, headers={"Accept-Language": "en-US,en;q=0.8"}, follow_redirects=True)
         if r.status_code == 404:
             raise Unavailable("Apple Music: playlist not found (is it shared publicly?)")
@@ -134,8 +135,7 @@ class Apple:
             raise Unavailable("Apple Music: couldn't read this playlist's songs")
         # clean details (original-language names, album, year, track number) from the store
         found = self.tracks([s["source_id"] for s in songs], country)
-        # very long playlists: the page may hold only the first part (total > len(songs)); not seen yet
-        return name, [found.get(s["source_id"]) or s for s in songs]
+        return name, [found.get(s["source_id"]) or s for s in songs], total
 
 
 def parse_playlist_page(html: str) -> tuple[str, list[dict], int | None]:

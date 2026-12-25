@@ -31,6 +31,7 @@ from .match import norm
 
 log = logging.getLogger("musichub")
 KEEP_S = 3 * 3600
+RETRY_S = 120               # a For You with a section that failed is built again this soon
 LOOKUPS_PER_BUILD = 80      # songs whose styles are looked up per build (the rest next time)
 STYLE_SECTIONS = 4
 PER_ARTIST = 2
@@ -44,30 +45,34 @@ class Discover:
         self.hub = hub
         self._lock = threading.Lock()
         self._build_lock = threading.Lock()
-        self._cache: tuple[float, list[dict]] | None = None
+        self._cache: tuple[float, list[dict]] | None = None     # (good until, sections)
         self._styles_file = hub.cfg.data_dir / "styles.json"
         self._names: dict[int, str] | None = None
         self._similar: dict[tuple, tuple[float, list[dict]]] = {}
         self._ahead = ThreadPoolExecutor(max_workers=1, thread_name_prefix="make-ahead")
 
     def warm(self) -> None:
-        """Build For You in the background (at startup), so the first look is quick."""
+        """Build For You in the background (at startup, and when it's old), so a look never waits for it."""
         threading.Thread(target=lambda: self._safe_sections(), daemon=True, name="discover-warm").start()
 
     def _safe_sections(self) -> None:
         try:
-            self.sections()
+            self.sections(refresh=True)
         except Exception as e:  # noqa: BLE001
             log.warning("discover warm-up: %s", e)
 
     def sections(self, refresh: bool = False) -> list[dict]:
-        with self._lock:
-            if self._cache and not refresh and time.time() - self._cache[0] < KEEP_S:
-                return self._cache[1]
+        """For You as it was last built; an old one is shown at once while a new one is built."""
+        cached = self._cache
+        if cached and not refresh:
+            if time.time() > cached[0] and not self._build_lock.locked():
+                self.warm()
+            return cached[1]
         with self._build_lock:
-            built = self._build()
-        with self._lock:
-            self._cache = (time.time(), built)
+            if self._cache and self._cache is not cached:       # built while this one waited
+                return self._cache[1]
+            built, complete = self._build()
+            self._cache = (time.time() + (KEEP_S if complete else RETRY_S), built)
         self._make_ahead(built)
         return built
 
@@ -219,7 +224,8 @@ class Discover:
         return self._names.get(tag_id) or name.split("-")[-1]
 
     # ---- building -------------------------------------------------------------------------
-    def _build(self) -> list[dict]:
+    def _build(self) -> tuple[list[dict], bool]:
+        """(the sections, whether every one could be fetched)."""
         hub = self.hub
         rows = hub.db.q("SELECT id, title, artist, album, duration, source, source_id, origin_source, origin_id "
                         "FROM tracks WHERE deleted = 0 AND status IN ('ready', 'review')")
@@ -285,7 +291,7 @@ class Discover:
             picked = fresh(songs, limit, avoid)
             if picked:
                 sections.append({"id": sid, "title": title, "subtitle": subtitle, "songs": picked})
-        return sections
+        return sections, all(fetched)
 
 
 class Heard:

@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import subprocess
+import threading
 import unicodedata
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import httpx
 
 from .sources import UA
 
+_naming = threading.Lock()     # two songs filed at once must not pick the same free name
 PHONE_READY = {"aac", "mp3", "alac"}    # codecs the iPhone plays that aren't worth re-encoding
 
 
@@ -33,14 +35,15 @@ def safe(name: str, fallback: str) -> str:
     return name or fallback
 
 
-def library_path(music_dir: Path, meta: dict, ext: str) -> Path:
+def library_path(music_dir: Path, meta: dict, ext: str, old: Path | None = None) -> Path:
+    """A free name for the song; `old`, the file it replaces, counts as free."""
     artist = safe(meta.get("album_artist") or (meta.get("artist") or "").split(" / ")[0], "Unknown Artist")
     album = safe(meta.get("album") or "", "Singles")
     title = safe(meta.get("title") or "", "Untitled")
     no = f"{int(meta['track_no']):02d} " if meta.get("track_no") else ""
     path = music_dir / artist / album / f"{no}{title}.{ext}"
     n = 2
-    while path.exists():
+    while path.exists() and path != old:
         path = music_dir / artist / album / f"{no}{title} ({n}).{ext}"
         n += 1
     return path
@@ -164,8 +167,14 @@ def phone_copy(original: Path, codec: str | None, phone_dir: Path, track_id: str
     return out, "aac"
 
 
-def move_into_library(tmp: Path, music_dir: Path, meta: dict) -> Path:
-    dest = library_path(music_dir, meta, tmp.suffix.lstrip(".") or "bin")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(tmp), dest)
+def move_into_library(tmp: Path, music_dir: Path, meta: dict, old: Path | None = None) -> Path:
+    ext = tmp.suffix.lstrip(".") or "bin"
+    folder = library_path(music_dir, meta, ext, old).parent
+    folder.mkdir(parents=True, exist_ok=True)
+    # the library is on another disk: copy first, then swap in, so a broken copy never replaces a good file
+    part = folder / f".{tmp.name}.part"
+    shutil.move(str(tmp), part)
+    with _naming:
+        dest = library_path(music_dir, meta, ext, old)
+        part.replace(dest)
     return dest

@@ -93,7 +93,7 @@ struct SearchResults: View {
             if let list = results[source], !list.isEmpty {
                 Section {
                     ForEach(list.prefix(filter == "all" ? 4 : 12)) { c in
-                        CandidateRow(candidate: c, clip: clip, adder: adder, showSource: false)
+                        CandidateRow(candidate: c, clip: clip, adder: adder)
                             .transition(.opacity.combined(with: .offset(y: 8)))
                     }
                     if filter == "all" && list.count > 4 {

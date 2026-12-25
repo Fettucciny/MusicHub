@@ -42,7 +42,7 @@ FastAPI + SQLite, one container. Every `/v1` route needs `Authorization: Bearer 
 | `GET /v1/tracks/{id}/candidates` | other versions, for the app's "Check song" |
 | `POST /v1/tracks/{id}/replace` | `{source, source_id}`: download that version instead |
 | `DELETE /v1/tracks/{id}?delete_files=true` | |
-| `GET/POST /v1/playlists`, `PATCH/DELETE /v1/playlists/{id}` | `{name?, track_ids?}` |
+| `GET/POST /v1/playlists`, `PATCH/DELETE /v1/playlists/{id}` | `{name?, track_ids?, before?}` (`before`: the list the app changed, so songs added since are kept) |
 | `GET /v1/status` | version, source order, counts, NetEase account, YouTube setup |
 | `PUT /v1/settings` | `{source_order}` |
 | `POST /v1/netease/qr`, `GET /v1/netease/qr/{key}` | NetEase QR sign-in (cookie kept in `/data`) |

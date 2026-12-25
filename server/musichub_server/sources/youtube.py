@@ -5,8 +5,8 @@ cookies, which unlock the 256 kbit/s AAC stream, and a proof-of-origin token fro
 bgutil-ytdlp-pot-provider server (YouTube refuses the audio without one)."""
 from __future__ import annotations
 
+import os
 import re
-import shutil
 import tempfile
 import threading
 from pathlib import Path
@@ -61,7 +61,6 @@ class YouTube:
             "duration": item.get("duration_seconds") or _seconds(item.get("length") or item.get("duration")),
             "year": int(item["year"]) if str(item.get("year") or "").isdigit() else None,
             "track_no": None, "artwork_url": _art(item.get("thumbnails") or item.get("thumbnail")),
-            "extra": {"video_type": item.get("videoType")},
         }
 
     # ---- lookups --------------------------------------------------------------------------
@@ -107,16 +106,12 @@ class YouTube:
 
     # ---- download -------------------------------------------------------------------------
     def download(self, cand: dict, dest: Path) -> Downloaded:
-        import yt_dlp
-
         opts: dict = {
             "format": "141/bestaudio[ext=m4a]/bestaudio",     # 141 = 256k AAC, Premium only
             "outtmpl": str(dest) + ".%(ext)s",
             "quiet": True, "no_warnings": True, "noplaylist": True, "noprogress": True,
             "retries": 3, "socket_timeout": 30,
         }
-        if self.cfg.pot_provider:
-            opts["extractor_args"] = {"youtubepot-bgutilhttp": {"base_url": [self.cfg.pot_provider]}}
         url = f"https://music.youtube.com/watch?v={cand['source_id']}"
         info = self._ytdlp(url, opts, download=True)
         files = info.get("requested_downloads") or [{}]
@@ -130,8 +125,6 @@ class YouTube:
         this server's address only)."""
         opts: dict = {"format": "141/bestaudio[ext=m4a]/bestaudio", "quiet": True, "no_warnings": True,
                       "noplaylist": True, "socket_timeout": 30}
-        if self.cfg.pot_provider:
-            opts["extractor_args"] = {"youtubepot-bgutilhttp": {"base_url": [self.cfg.pot_provider]}}
         info = self._ytdlp(f"https://music.youtube.com/watch?v={video_id}", opts, download=False, shared=False)
         if not info.get("url"):
             raise Unavailable("YouTube: no audio stream")
@@ -147,8 +140,6 @@ class YouTube:
         opts: dict = {"format": "141/140/bestaudio[ext=m4a]/bestaudio", "quiet": True, "no_warnings": True,
                       "noprogress": True, "noplaylist": True, "socket_timeout": 30,
                       "outtmpl": str(dest_dir / "%(id)s.%(ext)s")}
-        if self.cfg.pot_provider:
-            opts["extractor_args"] = {"youtubepot-bgutilhttp": {"base_url": [self.cfg.pot_provider]}}
         self._ytdlp(f"https://music.youtube.com/watch?v={video_id}", opts, download=True, shared=False)
         got = [f for f in dest_dir.glob(f"{video_id}.*") if not f.name.endswith(".part")]
         if not got:
@@ -162,12 +153,16 @@ class YouTube:
 
         import yt_dlp
 
+        if self.cfg.pot_provider:
+            opts = {**opts, "extractor_args": {"youtubepot-bgutilhttp": {"base_url": [self.cfg.pot_provider]}}}
         with _dl_lock if shared else contextlib.nullcontext():
             tmp_cookies = None
             if self.cfg.youtube_cookies.is_file():
                 # yt-dlp writes rotated cookies back on exit: give it a copy, then keep its result
-                tmp_cookies = Path(tempfile.mkstemp(suffix=".txt")[1])
-                shutil.copyfile(self.cfg.youtube_cookies, tmp_cookies)
+                fd, name = tempfile.mkstemp(suffix=".txt")
+                os.close(fd)
+                tmp_cookies, given = Path(name), self.cfg.youtube_cookies.read_bytes()
+                tmp_cookies.write_bytes(given)
                 opts = {**opts, "cookiefile": str(tmp_cookies)}
             try:
                 with yt_dlp.YoutubeDL(opts) as ydl:
@@ -177,7 +172,8 @@ class YouTube:
             finally:
                 if tmp_cookies:
                     try:
-                        if shared and tmp_cookies.stat().st_size > 0:
-                            shutil.copyfile(tmp_cookies, self.cfg.youtube_cookies)
+                        # not when the PC sent fresh ones meanwhile
+                        if shared and tmp_cookies.stat().st_size > 0 and self.cfg.youtube_cookies.read_bytes() == given:
+                            self.cfg.youtube_cookies.write_bytes(tmp_cookies.read_bytes())
                     finally:
                         tmp_cookies.unlink(missing_ok=True)

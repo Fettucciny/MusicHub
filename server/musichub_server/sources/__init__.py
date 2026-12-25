@@ -1,7 +1,7 @@
 """Music sources. Each one finds songs (search, details, playlists) and downloads them.
 
 A candidate is a dict: source, source_id, title, artist, album, duration (s), track_no, year,
-artwork_url, isrc (optional), extra (source-specific)."""
+artwork_url, isrc (optional)."""
 from __future__ import annotations
 
 from dataclasses import dataclass

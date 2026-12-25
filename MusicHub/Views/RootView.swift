@@ -30,6 +30,12 @@ struct RootView: View {
         } message: {
             Text(player.errorMessage ?? "")
         }
+        .alert("Not saved", isPresented: Binding(get: { library.editError != nil },
+                                                 set: { if !$0 { library.editError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(library.editError ?? "")
+        }
     }
 
     private var tabs: some View {

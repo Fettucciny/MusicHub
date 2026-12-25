@@ -15,8 +15,7 @@ struct PlayerCard: View {
         GeometryReader { geo in
             ScrollView {
                 VStack(spacing: 0) {
-                    NowPlayingView(inCard: true,
-                                   // what's left for the cover once the names, buttons and lyrics fit
+                    NowPlayingView(// what's left for the cover once the names, buttons and lyrics fit
                                    coverSize: max(140, min(geo.size.width - 48, geo.size.height - 430)))
                         .frame(height: geo.size.height)
                     PlayerExtras()
@@ -213,7 +212,7 @@ struct PlayerExtras: View {
         let avp = AVPlayer(playerItem: AVPlayerItem(asset: asset))
         let together = abs((video.duration ?? 0) - player.duration) < 10
         let at = player.elapsed
-        let w = VideoWatch(player: avp, together: together, wasPlaying: player.isPlaying)
+        let w = VideoWatch(player: avp, songId: player.current?.id, together: together, wasPlaying: player.isPlaying)
         player.pause()
         if together && at > 2 { avp.seek(to: CMTime(seconds: at, preferredTimescale: 600)) }
         avp.play()
@@ -227,7 +226,7 @@ struct PlayerExtras: View {
         w.player.pause()
         w.stop()
         withAnimation(.smooth) { watch = nil }
-        if w.together && at.isFinite && at > 1 { player.seek(to: at) }
+        if w.together && at.isFinite && at > 1 && player.current?.id == w.songId { player.seek(to: at) }
         if w.wasPlaying { player.resume() }
     }
 
@@ -319,13 +318,15 @@ struct PlayerExtras: View {
 @Observable
 final class VideoWatch {
     let player: AVPlayer
+    let songId: String?         // the song it belongs to: after a skip, the next one starts from its start
     let together: Bool          // as long as the song: started where the song was, and back
     let wasPlaying: Bool
     private(set) var started = false
     @ObservationIgnored private var watch: NSKeyValueObservation?
 
-    init(player: AVPlayer, together: Bool, wasPlaying: Bool) {
+    init(player: AVPlayer, songId: String?, together: Bool, wasPlaying: Bool) {
         self.player = player
+        self.songId = songId
         self.together = together
         self.wasPlaying = wasPlaying
     }

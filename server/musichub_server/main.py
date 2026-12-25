@@ -63,6 +63,7 @@ class TrackEdit(BaseModel):
 class PlaylistIn(BaseModel):
     name: str | None = None
     track_ids: list[str] | None = None
+    before: list[str] | None = None      # the list the app changed: songs added since are kept
 
 
 class SettingsIn(BaseModel):
@@ -191,11 +192,9 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
         track_or_404(tid)
         fields = {k: v.strip() for k, v in body.model_dump().items() if k != "accept" and isinstance(v, str)}
         if body.accept:
-            fields["status"] = "ready"
+            db.update_track(tid, status="ready", error=None)
         if fields:
-            db.update_track(tid, **fields)
-        if {"title", "artist", "album"} & fields.keys():
-            hub.pool.submit(hub._safe, hub.retag, tid)
+            hub.edit(tid, fields)
         return track_json(db.track(tid))
 
     @app.post("/v1/tracks/{tid}/retry", dependencies=[v1])
@@ -346,7 +345,7 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
         if body.name is not None:
             db.touch_playlist(pid, name=body.name.strip()[:200] or "Playlist")
         if body.track_ids is not None:
-            db.set_playlist_tracks(pid, [t for t in body.track_ids if db.track(t)])
+            db.set_playlist_tracks(pid, [t for t in body.track_ids if db.track(t)], body.before)
         return {"ok": True}
 
     @app.delete("/v1/playlists/{pid}", dependencies=[v1])

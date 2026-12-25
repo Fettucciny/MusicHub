@@ -1,9 +1,10 @@
 # MusicHub: notes for Claude Code sessions
 
-A **public** repo (planned: `Fettucciny/MusicHub`): an iPhone music player whose library is
+A **public** repo (`Fettucciny/MusicHub`): an iPhone music player whose library is
 filled by sharing links to it; the user's Unraid server ("Tower", 192.168.50.10) downloads and
 tags the songs. `README.md` is for people, `server/README.md` documents the API.
 Never commit secrets, cookies, tokens, signing files or music.
+Commit locally; **push only when the user says so** (each push to main uploads a TestFlight build).
 
 ## Decisions (2026-12-18, the user's)
 
@@ -36,7 +37,9 @@ Deploy: `bash server/deploy/deploy.sh` (Git Bash) — builds on Tower, starts `m
 iOS 18+, SwiftUI, `@Observable`. `Library` (sync by revision, JSON on disk), `Downloads`
 (background URLSession, files in Application Support/Audio, excluded from backup), `Player`
 (AVQueuePlayer, one item queued ahead = gapless, lock screen controls), `ArtworkStore`, `Lyrics`
-(LRC). Mini player uses `tabViewBottomAccessory` on iOS 26+. Compile-checked only in CI (no Mac).
+(LRC). The player is a card (`PlayerCard`) opened from a rail at the right edge (`PlayerRail`), or from the
+system's vertical bar on iPhone Duo. Compile-checked only in CI (no Mac); `QueueOrder` (what plays next) is
+tested there by `tests/QueueOrderTests.swift`.
 
 ## Status
 
@@ -59,5 +62,5 @@ iOS 18+, SwiftUI, `@Observable`. `Library` (sync by revision, JSON on disk), `Do
   (Fettucciny, VIP: lossless FLAC verified; Jay Chou isn't on NetEase, st=-200, so falls back to YT Music).
   Cloudflare tunnel `https://music.jerry-joy.com` → the server; the phone synced the library and
   downloaded audio and artwork through it. Setup is complete.
-- Not built yet: CarPlay (needs Apple's CarPlay audio entitlement), watching a shared playlist for
-  new songs, Apple Music playlists (need MusicKit API).
+- Not built yet: a CarPlay app (needs Apple's CarPlay audio entitlement; Now Playing works), watching a
+  shared playlist for new songs. Apple Music playlists are read from their public web page.

@@ -47,7 +47,10 @@ class NetEase:
             raise Unavailable("NetEase is not set up")
         params["timestamp"] = int(time.time() * 1000)      # the API caches identical requests
         data = {"cookie": self.cookie()} if self.cookie() else None
-        r = self.http.post(f"{self.cfg.netease_api}{path}", params=params, data=data)
+        try:
+            r = self.http.post(f"{self.cfg.netease_api}{path}", params=params, data=data)
+        except httpx.HTTPError as e:
+            raise Unavailable(f"NetEase API can't be reached: {e}")
         try:
             body = r.json()
         except ValueError:
@@ -84,9 +87,11 @@ class NetEase:
         return self._cand(songs[0])
 
     def playlist(self, pid: str) -> tuple[str, list[dict]]:
-        name = ((self.api("/playlist/detail", id=pid).get("playlist") or {}).get("name")) or "NetEase playlist"
-        songs = self.api("/playlist/track/all", id=pid, limit=1000).get("songs") or []
-        return name, [self._cand(s) for s in songs]
+        info = self.api("/playlist/detail", id=pid).get("playlist") or {}
+        songs = []
+        for offset in range(0, info.get("trackCount") or 1, 1000):
+            songs += self.api("/playlist/track/all", id=pid, limit=1000, offset=offset).get("songs") or []
+        return info.get("name") or "NetEase playlist", [self._cand(s) for s in songs]
 
     def album(self, aid: str) -> tuple[str, list[dict]]:
         body = self.api("/album", id=aid)
@@ -130,20 +135,6 @@ class NetEase:
         """The most popular songs of a style."""
         data = self.api("/style/song", tagId=tag_id, size=size, sort=0).get("data") or {}
         return [self._cand(s) for s in data.get("songs") or []]
-
-    def artist_top(self, song_id: str, limit: int = 12) -> tuple[str, list[dict]]:
-        """(artist, their most played songs) for the first artist of a song."""
-        songs = self.api("/song/detail", ids=song_id).get("songs") or []
-        ar = ((songs[0].get("ar") or [{}])[0]) if songs else {}
-        if not ar.get("id"):
-            return "", []
-        top = self.api("/artist/top/song", id=ar["id"]).get("songs") or []
-        return ar.get("name", ""), [self._cand(s) for s in top[:limit]]
-
-    def chart(self, playlist_id: str = "3778678", limit: int = 20) -> list[dict]:
-        """A chart (a NetEase playlist): 3778678 is the hot songs chart, 19723756 the risers."""
-        songs = self.api("/playlist/track/all", id=playlist_id, limit=limit).get("songs") or []
-        return [self._cand(s) for s in songs]
 
     def resolve_short(self, url: str) -> str:
         """163cn.tv/xxxx -> the music.163.com address it redirects to."""

@@ -469,3 +469,140 @@ def test_timed_lyrics_can_be_timed_again():
     text = "[00:00.00] 作曲 : 高枫\n[00:14.08]\n[00:26.60]罗：你的双眼是否已经看见\n[ti:x]\n[00:32.65]最真的心它就在你身边"
     assert lyrics.untimed(text) == "罗：你的双眼是否已经看见\n最真的心它就在你身边"
     assert lyrics.is_live("只要有你(Live 2026)") and lyrics.is_live("晴天 现场版") and not lyrics.is_live("晴天")
+
+
+def ready_song(client, sid="1"):
+    tid = client.post("/v1/add", headers=H, json={"source": "netease", "source_id": sid}).json()["id"]
+    wait(client, lambda l: any(t["id"] == tid and t["status"] in ("ready", "review") for t in l["tracks"]))
+    return tid
+
+
+def library_files(client):
+    return sorted(p.name for p in client.hub.cfg.music_dir.rglob("*") if p.is_file())
+
+
+def test_failed_replacement_keeps_the_song(client):
+    client.put("/v1/settings", headers=H, json={"source_order": ["netease"]})
+    tid = ready_song(client)
+    client.post(f"/v1/tracks/{tid}/replace", headers=H, json={"source": "netease", "source_id": "2"})
+    t = wait(client, lambda l: l["tracks"][0]["error"])["tracks"][0]
+    assert t["status"] == "review" and t["source_id"] == "1"        # "failed" would take it off the phone
+    assert client.get(f"/v1/tracks/{tid}/audio", headers=H).status_code == 200
+    t = client.patch(f"/v1/tracks/{tid}", headers=H, json={"accept": True}).json()
+    assert (t["status"], t["error"]) == ("ready", None)
+
+
+def test_downloading_again_keeps_edits_and_the_file_name(client):
+    tid = ready_song(client)
+    client.patch(f"/v1/tracks/{tid}", headers=H, json={"title": "Sunny", "artist": "周杰伦", "album": "叶惠美"})
+    client.post(f"/v1/tracks/{tid}/retry", headers=H)
+    t = wait(client, lambda l: l["tracks"][0]["status"] == "ready")["tracks"][0]
+    assert t["title"] == "Sunny" and library_files(client) == ["03 Sunny.flac"]
+    client.post(f"/v1/tracks/{tid}/retry", headers=H)
+    wait(client, lambda l: l["tracks"][0]["status"] == "ready")
+    assert library_files(client) == ["03 Sunny.flac"]               # not "03 Sunny (2).flac"
+
+
+def test_deleted_while_downloading_leaves_no_file(client):
+    hub, real = client.hub, client.hub.netease.download
+
+    def deleted_meanwhile(cand, dest):
+        got = real(cand, dest)
+        hub.delete(tid_of(), True)
+        return got
+
+    def tid_of():
+        return hub.db.pending_tracks()[0]
+    hub.netease.download = deleted_meanwhile
+    tid = client.post("/v1/add", headers=H, json={"source": "netease", "source_id": "1"}).json()["id"]
+    end = time.time() + 20
+    while tid in hub._busy and time.time() < end:
+        time.sleep(0.05)
+    assert hub.db.track(tid) is None and library_files(client) == []
+    assert not list(hub.tmp_dir.glob(f"{tid}*"))
+
+
+def test_netease_down_does_not_fail_a_youtube_song(client):
+    import httpx
+    from musichub_server.sources.netease import NetEase
+    real = NetEase(client.hub.cfg)
+    real.http = httpx.Client(transport=httpx.MockTransport(lambda r: (_ for _ in ()).throw(httpx.ConnectError("refused"))))
+    client.hub.netease = real
+    client.post("/v1/add", headers=H, json={"source": "ytmusic", "source_id": "yt2"})
+    wait(client, lambda l: l["tracks"][0]["status"] == "ready")
+
+
+def test_playlist_edit_keeps_songs_added_meanwhile(client):
+    db = client.hub.db
+    a, b, c = (db.add_track({"title": n}, None) for n in "abc")
+    pid = db.add_playlist("p")
+    db.set_playlist_tracks(pid, [a, b, c])          # the phone has seen a and b only, and takes b out
+    client.patch(f"/v1/playlists/{pid}", headers=H, json={"track_ids": [a], "before": [a, b]})
+    assert db.playlist_track_ids(pid) == [a, c]
+
+
+def test_sync_never_skips_a_change(client):
+    import threading
+    db = client.hub.db
+    tid, since, real = db.add_track({"title": "a"}, None), db.rev(), db.rev
+    late = []
+
+    def rev():      # a change arrives while the answer is being put together
+        late.append(threading.Thread(target=db.update_track, args=(tid,), kwargs={"title": "b"}))
+        late[0].start()
+        time.sleep(0.2)
+        return real()
+    db.rev = rev
+    got = db.changes(since)
+    db.rev = real
+    late[0].join()
+    assert [t["title"] for t in db.changes(got["rev"])["tracks"]] == ["b"]
+
+
+def test_fresh_youtube_cookies_survive_a_download(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import yt_dlp
+    from musichub_server.sources.youtube import YouTube
+    cookies = tmp_path / "y.txt"
+    sent = []
+
+    class Fake:
+        def __init__(self, opts):
+            self.file = Path(opts["cookiefile"])
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.file.write_text("rotated")
+
+        def extract_info(self, url, download):
+            if sent:
+                cookies.write_text(sent[0])
+            return {}
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", Fake)
+    yt = YouTube.__new__(YouTube)
+    yt.cfg = SimpleNamespace(youtube_cookies=cookies, pot_provider="")
+    cookies.write_text("old")
+    yt._ytdlp("u", {}, True)
+    assert cookies.read_text() == "rotated"
+    sent.append("fresh from the PC")
+    yt._ytdlp("u", {}, True)
+    assert cookies.read_text() == "fresh from the PC"
+
+
+def test_old_for_you_is_shown_while_a_new_one_is_built(client):
+    from musichub_server.discover import RETRY_S, Discover
+    d = Discover(client.hub)
+    d._build = lambda: ([{"id": "x", "songs": []}], False)
+    assert d.sections()[0]["id"] == "x" and d._cache[0] - time.time() <= RETRY_S     # a section failed: soon again
+    d._cache = (0, d._cache[1])
+    built = []
+    d._build = lambda: (time.sleep(0.3), built.append(1), ([{"id": "y", "songs": []}], True))[2]
+    assert d.sections()[0]["id"] == "x" and not built
+    end = time.time() + 5
+    while not built and time.time() < end:
+        time.sleep(0.05)
+    time.sleep(0.1)
+    assert d.sections()[0]["id"] == "y"

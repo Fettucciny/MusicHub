@@ -66,6 +66,13 @@ final class Player {
             let info = note.userInfo
             MainActor.assumeIsolated { self?.interrupted(info) }
         }
+        // headphones unplugged or out of reach: iOS stops the sound by itself, so show it as paused
+        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil,
+                                               queue: .main) { [weak self] note in
+            let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            guard reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+            MainActor.assumeIsolated { self?.pause() }
+        }
         // AVQueuePlayer moves on by itself (a song ended, or one it couldn't load was dropped):
         // keep `index`, the title and the cover on the song actually playing
         itemWatch = player.observe(\.currentItem, options: [.new]) { [weak self] _, _ in
@@ -94,9 +101,7 @@ final class Player {
         original = playable
         shuffle = shuffled
         if shuffled {
-            var rest = playable.filter { $0 != start }.shuffled()
-            if let start, playable.contains(start) { rest.insert(start, at: 0) }
-            queue = rest
+            queue = QueueOrder.shuffled(playable, first: start)
             index = 0
         } else {
             queue = playable
@@ -132,9 +137,8 @@ final class Player {
     func next() {
         guard !queue.isEmpty else { return }
         leave(skipped: true)
-        if index + 1 < queue.count { index += 1 }
-        else if repeatMode != .off { index = 0 }
-        else { stopAtEnd(); return }
+        guard let after = QueueOrder.next(after: index, count: queue.count, wrap: repeatMode != .off) else { stopAtEnd(); return }
+        index = after
         // the song after this one is usually queued already (and, from the server, maybe loaded):
         // go on to that item rather than asking for the song again
         let items = player.items()
@@ -256,8 +260,10 @@ final class Player {
         shownItem = nil
         guard let track = current, let item = item(for: track) else {
             // not on the phone (any more): the next one, but don't go round a queue of missing files
-            guard skipped < queue.count, !queue.isEmpty else { stopAtEnd(); return }
-            if index + 1 < queue.count { index += 1 } else if repeatMode != .off { index = 0 } else { stopAtEnd(); return }
+            guard skipped < queue.count,
+                  let after = QueueOrder.next(after: index, count: queue.count, wrap: repeatMode != .off)
+            else { stopAtEnd(); return }
+            index = after
             startCurrent(skipped: skipped + 1)
             return
         }
@@ -282,13 +288,9 @@ final class Player {
     private func refillNext() {
         let items = player.items()
         for extra in items.dropFirst() { forget(extra); player.remove(extra) }
-        let nextIndex: Int?
-        switch repeatMode {
-        case .one: nextIndex = index
-        case .all: nextIndex = queue.isEmpty ? nil : (index + 1) % queue.count
-        case .off: nextIndex = index + 1 < queue.count ? index + 1 : nil
-        }
-        if let nextIndex, let item = item(for: queue[nextIndex]) {
+        let nextIndex = repeatMode == .one ? index
+            : QueueOrder.next(after: index, count: queue.count, wrap: repeatMode == .all)
+        if let nextIndex, queue.indices.contains(nextIndex), let item = item(for: queue[nextIndex]) {
             player.insert(item, after: player.items().first)
         }
     }
@@ -306,11 +308,10 @@ final class Player {
         // nothing queued (the queue changed meanwhile, or the next song couldn't be loaded), the
         // next song is started here.
         if player.items().contains(where: { itemTrack[ObjectIdentifier($0)] != nil }) { return }
-        switch repeatMode {
-        case .one: break
-        case .all: index = queue.isEmpty ? 0 : (index + 1) % queue.count
-        case .off:
-            if index + 1 < queue.count { index += 1 } else { stopAtEnd(); return }
+        if repeatMode != .one {
+            guard let after = QueueOrder.next(after: index, count: queue.count, wrap: repeatMode == .all)
+            else { stopAtEnd(); return }
+            index = after
         }
         startCurrent()
     }
@@ -324,7 +325,7 @@ final class Player {
         shownItem = key
         if current?.id != id {
             // the queued song is the one after `index` (or the first, going round)
-            let after = index + 1 < queue.count ? index + 1 : (repeatMode == .all ? 0 : nil)
+            let after = QueueOrder.next(after: index, count: queue.count, wrap: repeatMode == .all)
             if let after, queue[after].id == id { index = after }
             else if let i = queue.firstIndex(where: { $0.id == id }) { index = i }
         }
@@ -362,9 +363,7 @@ final class Player {
         guard !original.isEmpty else { return }
         let now = current
         if shuffle {
-            var rest = original.filter { $0 != now }.shuffled()
-            if let now { rest.insert(now, at: 0) }
-            queue = rest
+            queue = QueueOrder.shuffled(original, first: now)
             index = 0
         } else {
             queue = original

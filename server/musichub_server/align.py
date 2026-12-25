@@ -1,7 +1,7 @@
 """Timing for lyrics that have none (plain text): the song is transcribed by Whisper (faster-whisper,
 on the CPU; no speech detector, which takes singing over music for noise), with a time for every word, and the lyric lines are lined up with what was heard.
 
-Sung words are often misheard, so the match is by characters, in order (difflib): a line counts as
+Sung words are often misheard, so the match is by characters, in order (_matches): a line counts as
 heard when enough of its characters turn up in the transcript, and starts where its first heard
 character does. Lines not heard (an instrumental, credits, a misheard verse) get times in between
 the heard ones. Chinese is compared in simplified characters, so traditional lyrics match too.
@@ -204,10 +204,3 @@ def align_best(audio: Path, texts: list[str], duration: float, models_dir: Path)
         if share > best[1]:
             best = (to_lrc(lines, times), share, i)
     return (best[0] if best[1] >= MIN_HEARD else None), best[1], best[2]
-
-
-def align(audio: Path, text: str, duration: float, models_dir: Path) -> tuple[str | None, float]:
-    """(LRC, share of lines heard) for plain lyrics `text` of the song in `audio`; LRC is None
-    when too little was heard to trust it."""
-    lrc, share, _ = align_best(audio, [text], duration, models_dir)
-    return lrc, share

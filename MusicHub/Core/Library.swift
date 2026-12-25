@@ -9,8 +9,8 @@ final class Library {
     private(set) var tracks: [String: Track] = [:]
     private(set) var playlists: [String: Playlist] = [:]
     private(set) var rev = 0
-    private(set) var lastSync: Date?
-    var syncError: String?
+    /// An edit the server didn't take (RootView shows it).
+    var editError: String?
     var isSyncing = false
 
     /// Called after every sync with the full set of tracks (Downloads fetches the new ones).
@@ -71,11 +71,11 @@ final class Library {
     }
 
     var albums: [Album] {
-        Dictionary(grouping: songs) { "\($0.albumArtist ?? $0.artist.components(separatedBy: " / ").first ?? "")\u{1}\($0.displayAlbum)" }
+        Dictionary(grouping: songs) { "\($0.mainArtist)\u{1}\($0.displayAlbum)" }
             .map { _, items in
                 let sorted = items.sorted { ($0.trackNo ?? 999, $0.title) < ($1.trackNo ?? 999, $1.title) }
                 return Album(name: sorted[0].displayAlbum,
-                             artist: sorted[0].albumArtist ?? sorted[0].artist.components(separatedBy: " / ").first ?? "",
+                             artist: sorted[0].mainArtist,
                              artwork: sorted.first(where: { $0.artwork != nil })?.artwork, tracks: sorted)
             }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -96,10 +96,8 @@ final class Library {
                                                          query: [URLQueryItem(name: "since", value: String(full ? 0 : rev))])
             if full { tracks = [:]; playlists = [:] }
             apply(delta)
-            syncError = nil
-            lastSync = .now
         } catch {
-            syncError = error.localizedDescription
+            // the server can't be reached: the library stays as it was
         }
     }
 
@@ -123,6 +121,11 @@ final class Library {
     }
 
     // MARK: - Edits (server first, then sync)
+
+    /// Runs an edit from a menu or a swipe, and says so when it fails (offline, say).
+    func attempt(_ edit: @escaping () async throws -> Void) {
+        Task { do { try await edit() } catch { editError = error.localizedDescription } }
+    }
 
     func edit(_ track: Track, title: String, artist: String, album: String) async throws {
         let api = try API()
@@ -169,7 +172,14 @@ final class Library {
 
     func setTracks(_ ids: [String], of playlist: Playlist) async throws {
         playlists[playlist.id]?.trackIds = ids        // show it at once; the server's answer follows
-        let _: OKResponse = try await API().call("PATCH", "v1/playlists/\(playlist.id)", json: ["track_ids": ids])
+        do {
+            // `before`: what this edit started from, so songs a share added meanwhile are kept
+            let _: OKResponse = try await API().call("PATCH", "v1/playlists/\(playlist.id)",
+                                                     json: ["track_ids": ids, "before": playlist.trackIds])
+        } catch {
+            if playlists[playlist.id]?.trackIds == ids { playlists[playlist.id]?.trackIds = playlist.trackIds }
+            throw error
+        }
         await sync()
     }
 
