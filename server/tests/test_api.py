@@ -606,3 +606,15 @@ def test_old_for_you_is_shown_while_a_new_one_is_built(client):
         time.sleep(0.05)
     time.sleep(0.1)
     assert d.sections()[0]["id"] == "y"
+
+
+def test_apple_song_plays_from_another_source(client):
+    from types import SimpleNamespace
+    song = {"source": "apple", "source_id": "99", "title": "晴天", "artist": "周杰伦", "album": "", "duration": 2}
+    client.hub.apple = SimpleNamespace(details=lambda sid: dict(song, title=song["title"] if sid == "99" else "Nowhere"))
+    assert client.get("/v1/listen/apple/99/loudness", headers=H).status_code == 404     # not made yet
+    r = client.get("/v1/listen/apple/99", headers=H)
+    assert r.status_code == 200 and len(r.content) > 1000
+    assert client.hub._apple_as["99"] == ("netease", "1")
+    assert client.get("/v1/listen/apple/99/loudness", headers=H).status_code == 200
+    assert client.get("/v1/listen/apple/7", headers=H).status_code == 404

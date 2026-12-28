@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct RootView: View {
     @Environment(Library.self) private var library
@@ -90,6 +91,8 @@ struct RootView: View {
     /// The rail or the side bar's cover: opens the card, or puts it away when it's open.
     private func openCard() {
         if showPlayer { closeCard(); return }
+        // from search: the keyboard would squeeze the card
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         withAnimation(.spring(duration: 0.5, bounce: 0.18)) { showPlayer = true }
     }
 

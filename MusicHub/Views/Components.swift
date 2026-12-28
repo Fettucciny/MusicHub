@@ -82,65 +82,63 @@ final class Adder {
     }
 }
 
-/// A song from another platform: cover, names, ▶ to hear a clip, + to add it.
+/// A song from another platform: cover and names (tap: the whole song, in the player), + to add it.
 struct CandidateRow: View {
     @Environment(Library.self) private var library
     @Environment(Player.self) private var player
-    @Environment(Downloads.self) private var downloads
+    @Environment(\.openPlayer) private var openPlayer
     let candidate: Candidate
-    let clip: ClipPlayer
     let adder: Adder
 
     var body: some View {
         HStack(spacing: 12) {
-            ZStack {
-                RemoteArtwork(url: candidate.artworkUrl, size: 48)
-                clipButton
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(candidate.title).lineLimit(1)
-                Text([candidate.artist, candidate.album ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                HStack(spacing: 6) {
-                    if let d = candidate.duration { Text(time(d)).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary) }
+            Button(action: play) {
+                HStack(spacing: 12) {
+                    RemoteArtwork(url: candidate.artworkUrl, size: 48)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(candidate.title).lineLimit(1)
+                        Text([candidate.artist, candidate.album ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        if let d = candidate.duration { Text(time(d)).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary) }
+                    }
+                    Spacer(minLength: 4)
                 }
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 4)
+            .buttonStyle(.plain)
             AddButton(candidate: candidate, adder: adder)
         }
-        .contentShape(Rectangle())
-        .onTapGesture { playOrPreview() }
         .contextMenu { CandidateMenu(candidate: candidate, adder: adder) }
     }
 
-    private var clipButton: some View {
-        let key = candidate.id
-        return ZStack {
-            if clip.loading == key {
-                Circle().fill(.black.opacity(0.45))
-                ProgressView().tint(.white)
-            } else if clip.playing == key {
-                Circle().fill(.black.opacity(0.45))
-                Image(systemName: "waveform").symbolEffect(.variableColor.iterative, options: .repeating)
-                    .foregroundStyle(.white)
-            }
-        }
-        .frame(width: 48, height: 48)
-        .animation(.easeOut(duration: 0.2), value: clip.playing)
-        .animation(.easeOut(duration: 0.2), value: clip.loading)
-    }
-
-    /// In the library and on the phone: play it. Otherwise: a clip from the source.
-    private func playOrPreview() {
-        if let id = candidate.libraryId, let track = library.tracks[id], downloads.isDownloaded(track) {
-            clip.stop()
-            player.play([track])
-        } else if let path = candidate.clipPath {
-            clip.toggle(candidate.id, path: path, start: ClipPlayer.start(for: candidate.duration), pausing: player)
-        }
+    /// The library's own copy when there is one, else the whole song from the server.
+    private func play() {
+        let mine = candidate.libraryId.flatMap { library.tracks[$0] }.flatMap { player.canPlay($0) ? $0 : nil }
+        guard let track = mine ?? Track(listening: candidate) else { return }
+        player.play([track])
+        openPlayer()
     }
 
     private func time(_ s: Double) -> String { String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) }
+}
+
+/// The playlists, to add a song to one. A check marks those that have it (`trackId`: its library id).
+struct PlaylistMenu<Name: View>: View {
+    @Environment(Library.self) private var library
+    let trackId: String?
+    let add: (Playlist) -> Void
+    @ViewBuilder let label: () -> Name
+
+    var body: some View {
+        Menu {
+            ForEach(library.sortedPlaylists) { p in
+                Button { add(p) } label: {
+                    if let trackId, p.trackIds.contains(trackId) { Label(p.name, systemImage: "checkmark") } else { Text(p.name) }
+                }
+            }
+            if library.playlists.isEmpty { Text("No playlists yet: make one in Library") }
+        } label: { label() }
+    }
 }
 
 /// + that turns into a spinner, then a check.
@@ -189,10 +187,8 @@ struct CandidateMenu: View {
         if adder.state(candidate) == .none {
             Button { adder.add(candidate, library: library) } label: { Label("Add to Library", systemImage: "plus") }
         }
-        Menu {
-            ForEach(library.sortedPlaylists) { p in
-                Button(p.name) { adder.add(candidate, library: library, to: p) }
-            }
-        } label: { Label("Add to Playlist", systemImage: "music.note.list") }
+        PlaylistMenu(trackId: candidate.libraryId) { adder.add(candidate, library: library, to: $0) } label: {
+            Label("Add to Playlist", systemImage: "music.note.list")
+        }
     }
 }

@@ -59,6 +59,16 @@ struct NowPlayingView: View {
                         }
                     }
                     Spacer(minLength: 8)
+                    PlaylistMenu(trackId: track.isStream ? nil : track.id) { p in
+                        if let c = track.asCandidate { adder.add(c, library: library, to: p) }
+                        else { library.attempt { try await library.add(track, to: p) } }
+                    } label: {
+                        Image(systemName: "text.badge.plus").font(.title3.weight(.semibold))
+                            .frame(width: 40, height: 40)
+                            .background(.white.opacity(0.12), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Add to Playlist")
                     if let c = track.asCandidate {
                         AddButton(candidate: c, adder: adder, size: .title)
                     } else {
@@ -73,6 +83,9 @@ struct NowPlayingView: View {
                     }
                 }
                 .sheet(isPresented: $editing) { EditTrackView(track: track) }
+                .alert("Couldn't add", isPresented: Binding(get: { adder.error != nil }, set: { if !$0 { adder.error = nil } })) {
+                    Button("OK", role: .cancel) {}
+                } message: { Text(adder.error ?? "") }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .id("names" + track.id)
                 .transition(.opacity.combined(with: .offset(y: 6)))

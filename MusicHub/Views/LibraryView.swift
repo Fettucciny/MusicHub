@@ -125,10 +125,15 @@ struct SongRow: View {
     let track: Track
     let context: [Track]
     var playlist: Playlist?
+    var opensPlayer = false         // in search: a tap also brings up the player
+    @Environment(\.openPlayer) private var openPlayer
     @State private var editing = false
 
     var body: some View {
-        Button { player.play(context, startAt: track) } label: {
+        Button {
+            player.play(context, startAt: track)
+            if opensPlayer { openPlayer() }
+        } label: {
             HStack(spacing: 12) {
                 ArtworkView(name: track.artwork, size: 44)
                 VStack(alignment: .leading, spacing: 2) {
@@ -147,11 +152,9 @@ struct SongRow: View {
         .contextMenu {
             Button { player.playNext(track) } label: { Label("Play Next", systemImage: "text.insert") }
             Button { player.addToQueue(track) } label: { Label("Add to Queue", systemImage: "text.append") }
-            Menu {
-                ForEach(library.sortedPlaylists) { p in
-                    Button(p.name) { library.attempt { try await library.add(track, to: p) } }
-                }
-            } label: { Label("Add to Playlist", systemImage: "music.note.list") }
+            PlaylistMenu(trackId: track.id) { p in library.attempt { try await library.add(track, to: p) } } label: {
+                Label("Add to Playlist", systemImage: "music.note.list")
+            }
             Button { editing = true } label: { Label("Edit Details", systemImage: "pencil") }
             if let playlist {
                 Button(role: .destructive) {

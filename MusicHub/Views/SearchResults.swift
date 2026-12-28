@@ -3,7 +3,7 @@ import UIKit
 
 /// One search for everything, shown at the top of For You while something is typed in its search
 /// field: the library (as you type), then NetEase, YouTube Music, Apple Music and YouTube at once.
-/// Any result can be heard (▶ a 30-second clip) and added; a link is added as if it had been shared.
+/// A tap on any result plays the whole song in the player; + adds it; a link is added as if it had been shared.
 struct SearchResults: View {
     @Environment(Library.self) private var library
     @Environment(Player.self) private var player
@@ -15,7 +15,6 @@ struct SearchResults: View {
     @State private var searching = false
     @State private var message: String?
     @State private var filter = "all"
-    @State private var clip = ClipPlayer()
     @State private var adder = Adder()
 
     var body: some View {
@@ -44,7 +43,6 @@ struct SearchResults: View {
             guard !Task.isCancelled else { return }
             await search()
         }
-        .onDisappear { clip.stop() }
         .alert("Couldn't add", isPresented: Binding(get: { adder.error != nil }, set: { if !$0 { adder.error = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(adder.error ?? "") }
@@ -61,7 +59,7 @@ struct SearchResults: View {
         if !mine.isEmpty {
             Section {
                 ForEach(mine.prefix(filter == "library" ? 50 : 4)) { track in
-                    SongRow(track: track, context: mine)
+                    SongRow(track: track, context: mine, opensPlayer: true)
                 }
                 if mine.count > 4 && filter != "library" {
                     Button("See all \(mine.count) in your library") { withAnimation { filter = "library" } }.font(.callout)
@@ -93,7 +91,7 @@ struct SearchResults: View {
             if let list = results[source], !list.isEmpty {
                 Section {
                     ForEach(list.prefix(filter == "all" ? 4 : 12)) { c in
-                        CandidateRow(candidate: c, clip: clip, adder: adder)
+                        CandidateRow(candidate: c, adder: adder)
                             .transition(.opacity.combined(with: .offset(y: 8)))
                     }
                     if filter == "all" && list.count > 4 {

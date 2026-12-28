@@ -125,9 +125,10 @@ struct Candidate: Codable, Identifiable, Hashable, Sendable {
 }
 
 extension Track {
-    /// A song from For You or Search, to listen to before adding it (NetEase and YouTube only).
+    /// A song from For You or Search, to listen to before adding it (Apple Music's: the server
+    /// plays the same song from another source).
     init?(listening c: Candidate) {
-        guard let sid = c.sourceId, ["netease", "ytmusic", "youtube"].contains(c.source) else { return nil }
+        guard let sid = c.sourceId, ["netease", "ytmusic", "youtube", "apple"].contains(c.source) else { return nil }
         self.init(id: "listen:\(c.source):\(sid)", title: c.title, artist: c.artist, album: c.album ?? "",
                   duration: c.duration, source: c.source, sourceId: sid, artwork: c.artworkUrl,
                   status: "ready", addedAt: 0, updatedAt: 0, streamPath: "v1/listen/\(c.source)/\(sid)")

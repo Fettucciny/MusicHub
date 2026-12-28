@@ -261,8 +261,8 @@ def create_app(cfg: config.Config | None = None, hub: Hub | None = None) -> Fast
 
     @app.get("/v1/listen/{source}/{source_id}", dependencies=[v1])
     def listen(source: str, source_id: str):
-        """A whole song that isn't in the library (NetEase or YouTube), as AAC, to play from For You
-        or Search before adding it. Made on the first request (a few seconds), then kept a day."""
+        """A whole song that isn't in the library (an Apple Music one is played from another
+        source), as AAC, to play from For You or Search before adding it. Made on the first request (a few seconds), then kept a day."""
         return clip_response(lambda: hub.listen(source, source_id))
 
     @app.get("/v1/listen/{source}/{source_id}/loudness", dependencies=[v1])

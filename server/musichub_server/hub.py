@@ -48,6 +48,7 @@ class Hub:
         self.loud_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="musichub-loud",
                                             initializer=lambda: os.nice(10))
         self._stream_loudness: dict[str, float | None] = {}
+        self._apple_as: dict[str, tuple[str, str]] = {}     # Apple song id -> the same song where it can be played
         self._align_skip_file = cfg.data_dir / "align_skip.json"
         if start_workers:
             self.disk_cleanup()     # half-finished downloads from before a restart
@@ -96,6 +97,10 @@ class Hub:
 
     def stream_loudness(self, source: str, source_id: str) -> float | None:
         """The loudness of a song played without adding it, once its file is made (else None)."""
+        if source == "apple":
+            if source_id not in self._apple_as:
+                return None
+            source, source_id = self._apple_as[source_id]
         key = f"{source}:{source_id}"
         if key in self._stream_loudness:
             return self._stream_loudness[key]
@@ -306,9 +311,38 @@ class Hub:
     # ---- clips: 30 s to compare versions by ear -------------------------------------------
     def listen(self, source: str, source_id: str) -> Path:
         """All of a song that isn't in the library (For You, Search), to listen to before adding it."""
+        if source == "apple":
+            source, source_id = self._playable_apple(source_id)
         if source not in ("netease", "youtube", "ytmusic"):
-            raise Unavailable("only NetEase and YouTube songs can be played in full")
+            raise Unavailable("only NetEase, YouTube and Apple Music songs can be played in full")
         return self.clip_of(source, source_id, 0.0, length=None)
+
+    def _playable_apple(self, song_id: str) -> tuple[str, str]:
+        """Apple's audio is protected: the same song on the other sources, as when it's added (a sure
+        match first, else the best unsure one)."""
+        if song_id not in self._apple_as:
+            want, unsure = self.apple.details(song_id), []
+            for source in self.order_for(want):
+                if not self.enabled(source):
+                    continue
+                try:
+                    c, score = self.find(source, want)
+                    if not c or score < match.REVIEW:
+                        continue
+                    if source == "netease":
+                        self.netease.stream(c["source_id"])     # raises when this account can't play it
+                except Exception as e:  # noqa: BLE001 (the next source may have it)
+                    log.info("Apple song %s on %s: %s", song_id, source, e)
+                    continue
+                if score >= match.AUTO_ACCEPT and match.same_length(want, c):
+                    self._apple_as[song_id] = (source, c["source_id"])
+                    break
+                unsure.append((score, source, c["source_id"]))
+            else:
+                if not unsure:
+                    raise Unavailable("Apple Music: this song wasn't found on NetEase or YouTube")
+                self._apple_as[song_id] = max(unsure, key=lambda x: x[0])[1:]
+        return self._apple_as[song_id]
 
     def listen_ready(self, source: str, source_id: str) -> bool:
         """Made already: plays at once."""
